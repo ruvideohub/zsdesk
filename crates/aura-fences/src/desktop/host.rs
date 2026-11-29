@@ -1180,6 +1180,27 @@ impl DesktopHost {
         }
         let after = if after.0.is_null() { HWND_TOP } else { after };
         for fence in &self.fences { super::set_z(fence.hwnd, after); }
+        self.keep_drop_surfaces_below_fences();
+    }
+
+    /// The temporary desktop OLE target must never steal a drop from a fence,
+    /// even after a layer repair moves the fence below another desktop window.
+    /// Move only our own surfaces, and only down: application windows retain
+    /// priority and a desktop already above a surface is never promoted.
+    pub(super) fn keep_drop_surfaces_below_fences(&self) {
+        let mut current=unsafe{GetTopWindow(None)}.unwrap_or_default();
+        let mut seen=HashSet::new();let mut lowest=None;let mut surfaces=Vec::new();
+        while !current.0.is_null()&&seen.len()<4096&&seen.insert(current.0 as usize) {
+            if self.fences.iter().any(|f|f.hwnd==current)&&unsafe{IsWindowVisible(current)}.as_bool(){lowest=Some(current);}
+            if super::class_name(current)==super::return_to_desktop::DROP_CLASS {
+                let mut process=0;unsafe{GetWindowThreadProcessId(current,Some(&mut process));}
+                if process==std::process::id(){surfaces.push(current);}
+            }
+            current=unsafe{GetWindow(current,GW_HWNDNEXT)}.unwrap_or_default();
+        }
+        if let Some(fence)=lowest {for surface in surfaces {
+            if window_precedes(surface,fence){super::set_z(surface,fence);}
+        }}
     }
 
     pub fn lower_all(&mut self, foreground: HWND) {
@@ -1187,7 +1208,7 @@ impl DesktopHost {
             .or_else(DesktopAnchor::current);
         self.desktop_anchor=anchor;
         let class=super::class_name(foreground);
-        let transient=foreground.0.is_null() || matches!(class.as_str(),"WorkerW"|"Progman"|"#32768")
+        let transient=foreground.0.is_null() || matches!(class.as_str(),"WorkerW"|"Progman"|"#32768"|"AuraExplorerDock"|"AuraExplorerDesktopClock"|"AuraExplorerDesktopSystem")
             || self.fences.iter().any(|fence|fence.hwnd==foreground)
             || unsafe{GetWindowLongPtrW(foreground,GWL_EXSTYLE)}as u32 & WS_EX_TOPMOST.0!=0;
         // Only a stable, explicit desktop activation grants the exposed layer.
@@ -1205,7 +1226,7 @@ impl DesktopHost {
         let mut rect=RECT::default();
         (window!=self.hwnd && !self.fences.iter().any(|fence|fence.hwnd==window)
             && !super::desktop_layer_class(&super::class_name(window))
-            && !matches!(super::class_name(window).as_str(),"WorkerW"|"Progman")
+            && !matches!(super::class_name(window).as_str(),"WorkerW"|"Progman"|"AuraExplorerDock"|"AuraExplorerDesktopClock"|"AuraExplorerDesktopSystem")
             && unsafe{IsWindowVisible(window)}.as_bool() && !unsafe{IsIconic(window)}.as_bool() && !is_cloaked(window)
             && unsafe{GetWindowLongPtrW(window,GWL_EXSTYLE)}as u32 & WS_EX_TOPMOST.0==0
             && unsafe{GetWindowRect(window,&mut rect)}.is_ok() && rect.right>rect.left && rect.bottom>rect.top
@@ -1241,6 +1262,7 @@ impl DesktopHost {
         if after.is_none(){if let Some(anchor)=anchor{self.place_above_desktop(anchor.hwnd);return;}}
         let after=after.unwrap_or(HWND_BOTTOM);
         for fence in &self.fences { super::set_z(fence.hwnd, after); }
+        self.keep_drop_surfaces_below_fences();
     }
 
     /// Owner activation and popup menus can reorder Progman's owned windows

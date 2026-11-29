@@ -317,6 +317,16 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not ($tests | Select-String -SimpleMatch 'steam_merge::tests::unique_unrenderable_shell_entry_reuses_the_game_icon')) { throw 'Steam merge tests were not discovered' }
           cargo test --locked --release -p laminar-sys --lib steam_merge::tests
           exit $LASTEXITCODE
+      - name: Fences desktop layer and drop ordering (private desktop)
+        shell: pwsh
+        working-directory: aura
+        run: |
+          $env:AURA_NATIVE_TEST_OUTPUT = Join-Path $env:RUNNER_TEMP 'fences-layer-regression'
+          $output = cargo test --locked --release -p aura-fences --bin Fences -- --ignored --exact desktop::host::layer_regression::native_desktop_layer_survives_overlay_cancel_and_app_switch 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { exit $code }
+          if (-not ($output | Select-String -SimpleMatch '1 passed; 0 failed')) { throw 'Desktop layer regression did not execute' }
       - name: Fences replacement taskbar regression (private desktop)
         shell: pwsh
         working-directory: aura

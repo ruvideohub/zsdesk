@@ -24,8 +24,7 @@ fn eligible(h: HWND) -> bool {
         let mut name = [0u16; 80];
         let n = GetClassNameW(h, &mut name).max(0) as usize;
         let class = String::from_utf16_lossy(&name[..n.min(name.len())]);
-        !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" |
-            "AuraExplorerDesktopClock" | "AuraExplorerDesktopSystem" | "SysShadow")
+        !crate::desktop_layer_policy::desktop_class(&class)
     }
 }
 

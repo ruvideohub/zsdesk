@@ -19,7 +19,7 @@ fn exercise(root:&PathBuf)->Result<serde_json::Value>{
     unsafe{OleInitialize(None)?;}
     struct Apartment;impl Drop for Apartment{fn drop(&mut self){unsafe{OleUninitialize();}}}let _apartment=Apartment;
     let instance=HINSTANCE(unsafe{GetModuleHandleW(None)?}.0);let mut windows=Windows(Vec::new());
-    for class in [w!("WorkerW"),w!("SHELLDLL_DefView"),w!("AuraFences.Layer.Normal"),w!("AuraFences.Layer.Fence"),w!("AuraFences.Layer.Overlay")] {
+    for class in [w!("WorkerW"),w!("SHELLDLL_DefView"),w!("AuraFences.Layer.Normal"),w!("AuraFences.Layer.Fence"),w!("AuraFences.Layer.Overlay"),w!("AuraFences.DesktopReturnDrop"),w!("AuraExplorerDesktopClock"),w!("AuraExplorerDesktopSystem"),w!("AuraExplorerDock")] {
         unsafe{RegisterClassW(&WNDCLASSW{lpfnWndProc:Some(proc),hInstance:instance,lpszClassName:class,..Default::default()});}
     }
     let desktop=show(None,w!("WorkerW"),WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,instance,&mut windows)?;
@@ -33,6 +33,19 @@ fn exercise(root:&PathBuf)->Result<serde_json::Value>{
     let mut item=FenceWin::new(1);item.hwnd=fence;host.fences.push(item);
     crate::desktop::set_z(desktop,HWND_BOTTOM);host.raise_above(desktop);host.lower_all(first);
     ensure!(window_precedes(first,fence)&&window_precedes(second,fence),"fence did not remain below both normal applications");
+    // Simulate a desktop-wide drop surface overtaking the fence while Dock's
+    // desktop cards are present. Repair must not raise the fence above apps,
+    // but must restore the fence as the OLE target above the desktop surface.
+    let card=show(None,w!("AuraExplorerDesktopClock"),WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,instance,&mut windows)?;
+    let card2=show(None,w!("AuraExplorerDesktopSystem"),WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,instance,&mut windows)?;
+    ensure!(host.application_window(card).is_none()&&host.application_window(card2).is_none(),"desktop widgets treated as applications");
+    let surface=show(Some(desktop),w!("AuraFences.DesktopReturnDrop"),WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,instance,&mut windows)?;
+    crate::desktop::set_z(surface,HWND_TOP);
+    ensure!(window_precedes(surface,fence),"fixture did not put the drop surface above the fence");
+    host.lower_all(first);
+    ensure!(window_precedes(fence,surface),"desktop drop surface still covers the fence after repair");
+    ensure!(window_precedes(first,fence)&&window_precedes(second,fence),"drop repair raised a fence above an application");
+    let _=unsafe{DestroyWindow(surface)};let _=unsafe{DestroyWindow(card)};let _=unsafe{DestroyWindow(card2)};
     // A retained desktop anchor can temporarily sit above normal windows while
     // a screenshot/task-switch overlay owns the foreground. It is not a Show
     // Desktop request and must not promote the fences into that gap.
@@ -48,6 +61,13 @@ fn exercise(root:&PathBuf)->Result<serde_json::Value>{
     // activation of a fence and a transient topmost capture surface.
     host.raise_above(desktop);ensure!(window_precedes(fence,desktop),"explicit desktop activation hid its fence");
     host.lower_all(fence);ensure!(host.desktop_exposed&&window_precedes(fence,desktop),"fence activation lost exposed desktop layer");
+    // Starting the no-activate Dock is a desktop-layer event, not an app
+    // activation. It must not send exposed fences behind the desktop.
+    let dock=show(None,w!("AuraExplorerDock"),WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,instance,&mut windows)?;
+    ensure!(host.application_window(dock).is_none(),"Dock panel treated as a normal application");
+    host.lower_all(dock);
+    ensure!(host.desktop_exposed&&window_precedes(fence,desktop),"starting Dock hid exposed fences behind the desktop");
+    let _=unsafe{DestroyWindow(dock)};
     let overlay=show(None,w!("AuraFences.Layer.Overlay"),WS_EX_TOPMOST|WS_EX_NOACTIVATE,instance,&mut windows)?;
     host.lower_all(overlay);ensure!(host.desktop_exposed&&window_precedes(overlay,fence)&&window_precedes(fence,desktop),"capture from exposed desktop changed the desktop band");
     host.lower_all(second);ensure!(!host.desktop_exposed&&window_precedes(first,fence)&&window_precedes(second,fence),"switching back to an application retained raised fences");

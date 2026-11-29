@@ -256,6 +256,9 @@ impl DesktopDropSurfaces {
             let _=unsafe { SetWindowPos(window,Some(above),rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,SWP_NOACTIVATE|SWP_SHOWWINDOW) };
             surfaces.windows.push((window,registration));
         }
+        // Creation and subsequent layer repairs can otherwise put this
+        // desktop-wide OLE target in front of the intended fence target.
+        with_host(|host|host.keep_drop_surfaces_below_fences());
         surfaces
     }
     pub(super) fn completed(&self)->bool { *self.completed.borrow() }
