@@ -1,4 +1,4 @@
-//! The dock's settings file: `%APPDATA%\AuraExplorer\Dock\config.json`.
+//! The dock's settings file: `%APPDATA%\AuraUI\Dock\config.json`.
 //!
 //! This is the same idea as the prototype's settings object. Until the native
 //! Settings window exists, edit the file (right-click the dock, choose

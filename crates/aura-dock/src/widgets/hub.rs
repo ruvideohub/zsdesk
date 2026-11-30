@@ -164,6 +164,7 @@ enum Job {
     Geocode(String),
     RadioCatalogue,
     RadioChoose,
+    RadioSource(crate::radio_store::Source),
 }
 
 enum Reply {
@@ -176,6 +177,7 @@ enum Reply {
     Geocode(String, Option<(f32, f32, String)>),
     RadioCatalogue(Option<Vec<crate::radio_playlist::Station>>),
     RadioChoose(crate::radio_import::Choice),
+    RadioSource(bool),
 }
 
 pub struct Hub {
@@ -266,6 +268,7 @@ impl Hub {
             Job::SetBrightness => Some(Reply::Touched),
             Job::RadioCatalogue => Some(Reply::RadioCatalogue(None)),
             Job::RadioChoose => Some(Reply::RadioChoose(crate::radio_import::Choice::Failed)),
+            Job::RadioSource(_) => Some(Reply::RadioSource(false)),
             Job::Output => Some(Reply::Output(None)),
             Job::Geocode(city) => Some(Reply::Geocode(city.clone(), None)),
             Job::ApplyWallpaper(_) => None,
@@ -320,6 +323,7 @@ impl Hub {
                     }
                     Job::RadioCatalogue => Some(Reply::RadioCatalogue(crate::radio_catalogue::load())),
                     Job::RadioChoose => Some(Reply::RadioChoose(crate::radio_import::choose())),
+                    Job::RadioSource(source) => Some(Reply::RadioSource(crate::radio_store::select(&crate::config::dir(), source).is_ok())),
                     Job::Output => Some(Reply::Output(laminar_sys::audio::default_output_name())),
                     Job::Geocode(city) => {
                         let r = laminar_sys::weather::geocode(&city);
@@ -391,6 +395,10 @@ impl Hub {
                     }
                 }
                 Reply::RadioCatalogue(r) => self.radio.finish_loading(r),
+                Reply::RadioSource(ok) => {
+                    if ok { self.radio.replace_catalogue(Vec::new()); self.radio_load(); }
+                    else { self.radio.loading = false; self.radio.import_error = true; }
+                },
                 Reply::RadioChoose(choice) => match choice {
                     crate::radio_import::Choice::Cancelled => self.radio.loading = false,
                     crate::radio_import::Choice::Failed => { self.radio.loading = false; self.radio.import_error = true; },
@@ -465,6 +473,9 @@ impl Hub {
     }
     pub fn radio_choose(&mut self) {
         if !self.radio.loading { self.radio.loading = true; self.radio.pending_play = false; self.radio.error = false; self.radio.import_error = false; self.run(Job::RadioChoose); }
+    }
+    pub fn radio_select_source(&mut self, source: crate::radio_store::Source) {
+        if !self.radio.loading { self.radio.loading = true; self.radio.pending_play = false; self.radio.error = false; self.radio.import_error = false; self.run(Job::RadioSource(source)); }
     }
     pub fn ask_output(&self) {
         self.run(Job::Output);

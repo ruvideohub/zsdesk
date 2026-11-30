@@ -261,6 +261,7 @@ const CMD_RADIO_NEXT: usize = 3684;
 const CMD_RADIO_LOAD: usize = 3685;
 const CMD_RADIO_CHOOSE: usize = 3686;
 const CMD_RADIO_DEFAULT: usize = 3687;
+const CMD_RADIO_SAVED: usize = 3688;
 const CMD_RADIO_STATION_BASE: usize = 100_000;
 /// Widgets on the panel: the section header's list once, then the gallery.
 const CMD_WIDGET_ADD: usize = 81;
@@ -2786,15 +2787,9 @@ impl Dock {
             CMD_RADIO_NEXT => self.hub.radio.next(true),
             CMD_RADIO_LOAD => self.hub.radio_load(),
             CMD_RADIO_CHOOSE => self.hub.radio_choose(),
-            CMD_RADIO_DEFAULT => {
-                if !self.hub.radio.loading {
-                    let path = crate::radio_import::path();
-                    match std::fs::remove_file(path) {
-                        Ok(()) => { self.hub.radio.replace_catalogue(Vec::new()); self.hub.radio_load(); },
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => { self.hub.radio.replace_catalogue(Vec::new()); self.hub.radio_load(); },
-                        Err(_) => self.notice(&[if crate::strings::russian() { "Не удалось переключить плейлист".into() } else { "Could not switch playlist".into() }]),
-                    }
-                }
+            CMD_RADIO_DEFAULT | CMD_RADIO_SAVED => {
+                let source = if cmd == CMD_RADIO_DEFAULT { crate::radio_store::Source::Default } else { crate::radio_store::Source::Custom };
+                self.hub.radio_select_source(source);
             }
             cmd if (CMD_RADIO_STATION_BASE..CMD_RADIO_STATION_BASE + crate::radio_playlist::MAX_STATIONS).contains(&cmd) => self.hub.radio.select(cmd - CMD_RADIO_STATION_BASE),
             CMD_WEATHER_DESKTOP => self.save_and_apply(|c| c.desktop_weather = !c.desktop_weather),
@@ -6941,7 +6936,11 @@ impl Dock {
                 }
                 if !radio.loading {
                     items.push(MenuItem::item(if english { "Import M3U playlist…" } else { "Выбрать M3U-плейлист…" }, CMD_RADIO_CHOOSE));
-                    items.push(MenuItem::item(if english { "Use default playlist" } else { "Стандартный плейлист" }, CMD_RADIO_DEFAULT));
+                    let selected = crate::radio_store::source(&crate::config::dir()).ok();
+                    items.push(MenuItem::item(if english { "Default catalogue (HTTP)" } else { "Стандартный каталог (HTTP)" }, CMD_RADIO_DEFAULT).checked(selected == Some(crate::radio_store::Source::Default)));
+                    if crate::radio_import::path().exists() {
+                        items.push(MenuItem::item(if english { "My saved playlist" } else { "Мой сохранённый плейлист" }, CMD_RADIO_SAVED).checked(selected == Some(crate::radio_store::Source::Custom)));
+                    }
                 }
             }
             items.push(MenuItem::item(if english { "Lock position" } else { "Закрепить положение" }, lock).checked(locked));

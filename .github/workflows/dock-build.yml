@@ -384,6 +384,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           target/radio-generation-tests.exe
           exit $LASTEXITCODE
+      - name: Radio playlist storage safety tests
+        shell: pwsh
+        working-directory: aura
+        run: |
+          rustc --edition 2021 --test crates/aura-dock/tests/radio_store_portable.rs -o target/radio-store-tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          target/radio-store-tests.exe
+          exit $LASTEXITCODE
       - name: Radio playlist parser tests
         shell: pwsh
         working-directory: aura

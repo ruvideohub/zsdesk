@@ -27,7 +27,7 @@ impl Radio {
         if self.loading {
             return "Loading stations…";
         }
-        if self.import_error { return "Playlist import failed"; }
+        if self.import_error { return "Playlist change failed"; }
         if self.nested {
             return "Playlist stream unsupported";
         }

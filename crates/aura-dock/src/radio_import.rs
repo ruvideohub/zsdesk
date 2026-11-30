@@ -8,7 +8,7 @@ use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW, OFN
 
 pub enum Choice { Cancelled, Failed, Loaded(Vec<Station>) }
 
-pub fn path() -> std::path::PathBuf { crate::config::dir().join("radio-playlist.m3u") }
+pub fn path() -> std::path::PathBuf { crate::radio_store::playlist(&crate::config::dir()) }
 
 fn read_bounded(path: &Path) -> Option<(Vec<u8>, Vec<Station>)> {
     let mut bytes = Vec::new();
@@ -18,7 +18,7 @@ fn read_bounded(path: &Path) -> Option<(Vec<u8>, Vec<Station>)> {
     Some((bytes, stations))
 }
 
-pub fn load_saved() -> Option<Vec<Station>> { read_bounded(&path()).map(|(_, stations)| stations) }
+pub fn load_saved() -> Option<Vec<Station>> { crate::radio_store::load_custom(&crate::config::dir()).ok() }
 
 /// A common file dialog on a worker's STA avoids nesting the Dock's RefCell message loop.
 pub fn choose() -> Choice {
@@ -38,25 +38,9 @@ pub fn choose() -> Choice {
     let end = filename.iter().position(|&c| c == 0).unwrap_or(filename.len());
     use std::os::windows::ffi::OsStringExt;
     let selected = std::path::PathBuf::from(std::ffi::OsString::from_wide(&filename[..end]));
-    let Some((bytes, stations)) = read_bounded(&selected) else { return Choice::Failed };
-    let target = path();
-    let Some(dir) = target.parent() else { return Choice::Failed };
-    if std::fs::create_dir_all(dir).is_err() { return Choice::Failed; }
-    // Write a new file before touching the old import. Windows ReplaceFile is not
-    // needed: a backup allows restoration if the final rename fails.
-    let temp = target.with_extension("m3u.new");
-    let backup = target.with_extension("m3u.bak");
-    if std::fs::write(&temp, bytes).is_err() { return Choice::Failed; }
-    let had_old = target.exists();
-    if had_old {
-        let _ = std::fs::remove_file(&backup);
-        if std::fs::rename(&target, &backup).is_err() { let _ = std::fs::remove_file(&temp); return Choice::Failed; }
+    let Some((bytes, _)) = read_bounded(&selected) else { return Choice::Failed };
+    match crate::radio_store::import(&crate::config::dir(), &bytes) {
+        Ok(stations) => Choice::Loaded(stations),
+        Err(_) => Choice::Failed,
     }
-    if std::fs::rename(&temp, &target).is_err() {
-        if had_old { let _ = std::fs::rename(&backup, &target); }
-        let _ = std::fs::remove_file(&temp);
-        return Choice::Failed;
-    }
-    if had_old { let _ = std::fs::remove_file(backup); }
-    Choice::Loaded(stations)
 }

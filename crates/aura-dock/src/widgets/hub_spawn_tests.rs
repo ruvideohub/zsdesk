@@ -32,6 +32,12 @@ fn failed_radio_jobs_leave_loading_and_show_error() {
     assert!(hub.take_replies());
     assert!(!hub.radio.loading);
     assert!(hub.radio.import_error);
+    hub.radio.loading = true;
+    hub.radio.import_error = false;
+    hub.run_with(Job::RadioSource(crate::radio_store::Source::Default), refuse);
+    assert!(hub.take_replies());
+    assert!(!hub.radio.loading);
+    assert!(hub.radio.import_error);
 }
 
 #[test]

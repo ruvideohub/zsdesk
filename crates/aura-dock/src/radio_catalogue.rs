@@ -17,7 +17,10 @@ impl Drop for Handle {
 }
 
 pub fn load() -> Option<Vec<Station>> {
-    if crate::radio_import::path().exists() { return crate::radio_import::load_saved(); }
+    match crate::radio_store::source(&crate::config::dir()).ok()? {
+        crate::radio_store::Source::Custom => return crate::radio_import::load_saved(),
+        crate::radio_store::Source::Default => {},
+    }
     unsafe {
         let session = Handle(WinHttpOpen(
             w!("AuraDock Radio"),
