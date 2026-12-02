@@ -26,6 +26,8 @@ mod desktop_clock;
 mod desktop_layer;
 mod desktop_layer_policy;
 mod desktop_retry;
+mod desktop_snap;
+mod desktop_snap_windows;
 mod desktop_style;
 mod desktop_system;
 mod displays;

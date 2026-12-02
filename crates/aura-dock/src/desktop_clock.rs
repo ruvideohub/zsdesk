@@ -461,9 +461,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
                         let _ = GetCursorPos(&mut pointer);
                     }
                     let (w, h) = state.size();
-                    // Keep the card on the display it belongs to while it is dragged.
-                    let x = (pointer.x - grab_x).clamp(state.monitor.left, state.monitor.right - w);
-                    let y = (pointer.y - grab_y).clamp(state.monitor.top, state.monitor.bottom - h);
+                    let (x, y) = crate::desktop_snap_windows::during_drag(hwnd,
+                        pointer.x - grab_x, pointer.y - grab_y, w, h, state.monitor, state.dpi);
                     unsafe {
                         let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                     }
