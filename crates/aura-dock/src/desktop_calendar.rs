@@ -10,6 +10,17 @@ pub fn cells(days: u32, first_weekday: u32, week_start: u32) -> Vec<(u32, u32, u
     }).collect()
 }
 
+/// The day grid fills the same fixed-height card for four-, five- and six-row
+/// months. Geometry is in logical pixels; window dimensions never change.
+pub fn grid(days: u32, first_weekday: u32, week_start: u32) -> Vec<(u32, f32, f32)> {
+    let dates = cells(days, first_weekday, week_start);
+    let rows = dates.last().map_or(1, |cell| cell.2 + 1).max(1);
+    let step = 124.0 / rows as f32;
+    dates.into_iter().map(|(day, col, row)| {
+        (day, 20.0 + col as f32 * 32.5, 101.0 + row as f32 * step)
+    }).collect()
+}
+
 pub fn month_label(year: u32, month: u32, russian: bool) -> String {
     let ru = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
     let en = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -43,6 +54,21 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn every_month_fills_the_grid_without_clipping_or_overlap() {
+        for days in [28, 29, 30, 31] { for first in 0..7 { for start in 0..2 {
+            let points = grid(days, first, start);
+            assert_eq!(points.len(), days as usize);
+            for &(_, x, y) in &points {
+                assert!(x >= 20.0 && x + 30.0 <= 248.0);
+                assert!(y >= 101.0 && y + 20.0 <= 240.0);
+            }
+            for pair in points.windows(2) {
+                if pair[0].2 == pair[1].2 { assert!(pair[1].1 - pair[0].1 >= 30.0); }
+                else { assert!(pair[1].2 - pair[0].2 >= 20.0); }
+            }
+        }}}
     }
     #[test]
     fn month_names_are_localized_and_bounded() {

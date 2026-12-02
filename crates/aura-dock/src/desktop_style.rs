@@ -44,7 +44,7 @@ pub fn surface(
         backdrop.and_then(|b| {
             let tint = f32::from_bits(TINT.load(Ordering::Relaxed));
             let [r, g, b_color] = if theme::light() { aura_core::desktop_style::SURFACE_LIGHT } else { aura_core::desktop_style::SURFACE_DARK };
-            let alpha = if theme::light() { (tint + 0.12).min(0.92) } else { tint };
+            let alpha = tint.clamp(0.0, 0.9);
             ui::glass(c, b, ui::rgba(r, g, b_color, alpha), radius).ok()
         })
     } else {
@@ -60,7 +60,7 @@ pub fn surface(
     }
     let (rim, _, shape) = ui::rounded(c, w - k, h - k, radius, ui::rgba(0, 0, 0, 0.0))?;
     rim.SetOffset(v3(k / 2.0, k / 2.0, 0.0))?;
-    shape.SetStrokeBrush(&c.CreateColorBrushWithColor(theme::ink(0.20))?)?;
+    shape.SetStrokeBrush(&c.CreateColorBrushWithColor(theme::ink(if theme::high_contrast() { 0.20 } else { 0.14 }))?)?;
     shape.SetStrokeThickness(k.max(1.0))?;
     root.Children()?.InsertAtTop(&rim)?;
     // A short top highlight adds depth without extending beyond the rounded
@@ -93,6 +93,26 @@ pub fn rect(
     let (v, _, _) = ui::rounded(c, w, h, r, color)?;
     v.SetOffset(v3(x, y, 0.0))?;
     root.Children()?.InsertAtTop(&v)?;
+    Ok(())
+}
+
+/// Secondary labels need extra legibility against real wallpaper, while high
+/// contrast continues using the operating system's own text colour.
+pub fn secondary_text() -> (f32, f32, f32, f32) {
+    let (r, g, b, a) = theme::text_2();
+    (r, g, b, if theme::high_contrast() { a } else { a.max(0.78) })
+}
+
+/// Centre a fitted label in the same slot used by the visual grid.
+pub fn centered_text(
+    c: &Compositor, gfx: &Gfx, root: &ContainerVisual, value: &str,
+    x: f32, y: f32, width: f32, px: f32, weight: u32,
+    color: (f32, f32, f32, f32),
+) -> Result<()> {
+    let st = TextStyle { px, weight, color, ..Default::default() };
+    let (visual, w, _) = fitted_visual(c, gfx, value, width, &st)?;
+    visual.SetOffset(v3(x + ((width - w) / 2.0).max(0.0), y, 0.0))?;
+    root.Children()?.InsertAtTop(&visual)?;
     Ok(())
 }
 
@@ -308,7 +328,7 @@ pub fn header(
         186.0 * k,
         10.0 * k,
         500,
-        theme::text_2(),
+        secondary_text(),
         false,
         false,
     )?;

@@ -414,8 +414,8 @@ impl DesktopSystem {
                 let waiting = meters[0].label == "waiting";
                 let title = if waiting { if crate::strings::russian() { "Связь с проигрывателем…" } else { "Connecting to player…" } } else { &meters[0].text };
                 style::fitted_text(c, gfx, root, title, 22.0*k, 61.0*k, 224.0*k, 14.0*k, 600, theme::text(), false)?;
-                if !waiting { style::text(c, gfx, root, &meters[1].text, 22.0*k, 87.0*k, 224.0*k, 11.0*k, 500, theme::text_2(), false, false)?; }
-                style::text(c, gfx, root, if crate::strings::russian() { "Список станций и плейлист ›" } else { "Stations and playlist ›" }, 58.0*k, 150.0*k, 190.0*k, 10.0*k, 500, theme::text_2(), false, false)?;
+                if !waiting { style::text(c, gfx, root, &meters[1].text, 22.0*k, 87.0*k, 224.0*k, 11.0*k, 500, style::secondary_text(), false, false)?; }
+                style::text(c, gfx, root, if crate::strings::russian() { "Список станций и плейлист ›" } else { "Stations and playlist ›" }, 58.0*k, 150.0*k, 190.0*k, 10.0*k, 500, style::secondary_text(), false, false)?;
                 for (index, x) in [52.0_f32, 112.0, 172.0].into_iter().enumerate() {
                     style::tile(c, root, x*k, 117.0*k, 44.0*k, 30.0*k, 10.0*k, k)?;
                     let glyph = match index { 0 => "◀", 1 if meters[0].label == "playing" => "Ⅱ", 1 => "▶", _ => "▶▶" };
@@ -426,18 +426,18 @@ impl DesktopSystem {
             Kind::Weather => {
                 let russian = crate::strings::russian();
                 let city = &meters[0];
-                style::fitted_text(c, gfx, root, &city.text, 22.0*k, 59.0*k, 224.0*k, 12.0*k, 600, theme::text_2(), false)?;
+                style::fitted_text(c, gfx, root, &city.text, 22.0*k, 59.0*k, 224.0*k, 12.0*k, 600, style::secondary_text(), false)?;
                 if meters.len() == 4 {
                     style::text(c, gfx, root, &meters[1].text, 21.0*k, 79.0*k, 100.0*k, 32.0*k, 600, theme::text(), true, false)?;
                     style::fitted_text(c, gfx, root, &meters[2].text, 121.0*k, 84.0*k, 126.0*k, 12.0*k, 600, theme::text(), false)?;
-                    style::text(c, gfx, root, &meters[3].text, 121.0*k, 105.0*k, 126.0*k, 11.0*k, 500, theme::text_2(), false, false)?;
+                    style::text(c, gfx, root, &meters[3].text, 121.0*k, 105.0*k, 126.0*k, 11.0*k, 500, style::secondary_text(), false, false)?;
                     if city.label == "stale" {
-                        style::text(c, gfx, root, if russian { "Данные могут устареть" } else { "Data may be out of date" }, 22.0*k, 139.0*k, 224.0*k, 10.0*k, 500, theme::text_2(), false, false)?;
+                        style::text(c, gfx, root, if russian { "Данные могут устареть" } else { "Data may be out of date" }, 22.0*k, 139.0*k, 224.0*k, 10.0*k, 500, style::secondary_text(), false, false)?;
                     }
                 } else {
                     let message = if city.label == "error" { if russian { "Нет данных — повторим запрос" } else { "Unavailable — retrying" } }
                         else if russian { "Загрузка погоды…" } else { "Loading weather…" };
-                    style::text(c, gfx, root, message, 22.0*k, 91.0*k, 224.0*k, 12.0*k, 500, theme::text_2(), false, false)?;
+                    style::text(c, gfx, root, message, 22.0*k, 91.0*k, 224.0*k, 12.0*k, 500, style::secondary_text(), false, false)?;
                 }
             }
             Kind::Calendar => {
@@ -448,22 +448,21 @@ impl DesktopSystem {
                 let start = if russian { 1 } else { 0 };
                 let weekday_names = if russian { ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"] } else { ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] };
                 for (col, label) in weekday_names.iter().enumerate() {
-                    style::text(c, gfx, root, label, (28.0 + col as f32 * 31.0)*k, 82.0*k, 25.0*k, 10.0*k, 600, theme::text_2(), false, false)?;
+                    style::centered_text(c, gfx, root, label, (20.0 + col as f32 * 32.5)*k, 82.0*k, 30.0*k, 11.0*k, 600, style::secondary_text())?;
                 }
-                for (day, col, row) in crate::desktop_calendar::cells(now.days_in_month(), now.first_weekday(), start) {
-                    let x = (23.0 + col as f32 * 31.0)*k;
-                    let y = (101.0 + row as f32 * 21.0)*k;
+                for (day, x, y) in crate::desktop_calendar::grid(now.days_in_month(), now.first_weekday(), start) {
+                    let (x, y) = (x*k, y*k);
                     let today = day == now.day;
-                    if today { style::rect(c, root, x, y, 25.0*k, 20.0*k, 10.0*k, theme::accent())?; }
-                    style::text(c, gfx, root, &day.to_string(), x + if day < 10 { 9.0*k } else { 5.5*k }, y + 2.0*k,
-                        20.0*k, 11.0*k, if today { 700 } else { 500 }, if today { theme::accent_text() } else { theme::text() }, false, false)?;
+                    if today { style::rect(c, root, x + 3.0*k, y, 24.0*k, 20.0*k, 10.0*k, theme::accent())?; }
+                    style::centered_text(c, gfx, root, &day.to_string(), x, y + 2.0*k,
+                        30.0*k, 12.0*k, if today { 700 } else { 500 }, if today { theme::accent_text() } else { theme::text() })?;
                 }
             }
             Kind::System => {
                 for (index, meter) in meters.iter().enumerate() {
                     let y = ROWS[index] * k;
-                    style::text(c, gfx, root, meter.label, 21.0*k, y, 74.0*k, 11.0*k, 500, theme::text_2(), false, false)?;
-                    style::fitted_text_right(c, gfx, root, &meter.text, 100.0*k, y, 147.0*k, 11.0*k, 600, theme::text())?;
+                    style::text(c, gfx, root, meter.label, 21.0*k, y, 74.0*k, 12.0*k, 500, style::secondary_text(), false, false)?;
+                    style::fitted_text_right(c, gfx, root, &meter.text, 100.0*k, y, 147.0*k, 12.0*k, 600, theme::text())?;
                     style::meter(c, root, 21.0*k, y + 19.0*k, 226.0*k, BAR_H*k, meter.fill)?;
                 }
             }
@@ -476,7 +475,7 @@ impl DesktopSystem {
                     let (arrow, label) = if i == 0 { ("↓", "ПОЛУЧЕНИЕ") } else { ("↑", "ОТПРАВКА") };
                     let arrow_color = if theme::high_contrast() { theme::text() } else { theme::accent_f() };
                     style::text(c, gfx, root, arrow, x + 12.0*k, 71.0*k, 14.0*k, 12.0*k, 600, arrow_color, false, false)?;
-                    style::text(c, gfx, root, label, x + 29.0*k, 73.0*k, 75.0*k, 9.0*k, 600, theme::text_2(), false, false)?;
+                    style::text(c, gfx, root, label, x + 29.0*k, 73.0*k, 75.0*k, 10.0*k, 600, style::secondary_text(), false, false)?;
                     style::fitted_text(c, gfx, root, &meter.text, x + 12.0*k, 101.0*k, 91.0*k, 15.0*k, 600, theme::text(), true)?;
                 }
             }
@@ -487,9 +486,9 @@ impl DesktopSystem {
                         style::text(c, gfx, root, &charge.text, 21.0*k, 63.0*k, 118.0*k,
                             29.0*k, 600, theme::text(), true, false)?;
                         style::text(c, gfx, root, &meters[1].text, 22.0*k, 103.0*k, 116.0*k,
-                            11.0*k, 500, theme::text_2(), false, false)?;
+                            11.0*k, 500, style::secondary_text(), false, false)?;
                         style::tile(c, root, 151.0*k, 65.0*k, 97.0*k, 55.0*k, 15.0*k, k)?;
-                        style::text(c, gfx, root, "ОСТАЛОСЬ", 162.0*k, 72.0*k, 76.0*k, 9.0*k, 600, theme::text_2(), false, false)?;
+                        style::text(c, gfx, root, "ОСТАЛОСЬ", 162.0*k, 72.0*k, 76.0*k, 9.0*k, 600, style::secondary_text(), false, false)?;
                         style::fitted_text(c, gfx, root, &meters[2].text, 162.0*k, 91.0*k, 76.0*k, 12.0*k, 600, theme::text(), false)?;
                         style::meter(c, root, 21.0*k, 138.0*k, 226.0*k, 5.0*k, charge.fill)?;
                     } else {

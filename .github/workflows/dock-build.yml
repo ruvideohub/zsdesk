@@ -344,6 +344,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           target/desktop-card-policy-tests.exe
           exit $LASTEXITCODE
+      - name: Desktop calendar geometry tests
+        shell: pwsh
+        working-directory: aura
+        run: |
+          rustc --edition 2021 --test crates/aura-dock/src/desktop_calendar.rs -o target/desktop-calendar-tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          target/desktop-calendar-tests.exe
+          exit $LASTEXITCODE
       - name: Dock appbar policy tests
         shell: pwsh
         working-directory: aura

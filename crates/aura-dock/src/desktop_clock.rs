@@ -9,7 +9,7 @@
 //!
 //! - **right-click** opens the card's menu (corner, size, 24-hour time, date, seconds,
 //!   hide) drawn by the panel, which owns the styled menu;
-//! - **drag** moves it, and letting go snaps it to the nearest corner.
+//! - **drag** moves it; letting go saves its position on the display.
 //!
 //! Both changes are written to the panel's settings file by the panel (`crate::dock`),
 //! never from here: this module only posts `WM_APP_CLOCK_MENU` / `WM_APP_CLOCK_MOVED`.
@@ -354,7 +354,7 @@ impl DesktopClock {
         let (dot, _, _) = ui::rounded(c, 6.0*k, 6.0*k, 3.0*k, dot_color)?;
         dot.SetOffset(v3(22.0*k, 19.0*k, 0.0))?;
         root.Children()?.InsertAtTop(&dot)?;
-        crate::desktop_style::text(c, gfx, root, "СЕЙЧАС", 35.0*k, 13.0*k, 160.0*k, 10.5*k, 600, theme::text_2(), false, false)?;
+        crate::desktop_style::text(c, gfx, root, if crate::strings::russian() { "СЕЙЧАС" } else { "NOW" }, 35.0*k, 13.0*k, 160.0*k, 10.5*k, 600, crate::desktop_style::secondary_text(), false, false)?;
 
         // Reserve space for AM/PM and use a smaller optical size for seconds. The clock
         // stays legible at every supported card scale without clipping its suffix.
@@ -362,18 +362,27 @@ impl DesktopClock {
         let available = if suffix.is_empty() { 224.0 } else { 182.0 } * k;
         let (time_card, time_w, _) = crate::desktop_style::fitted_visual(c, gfx, &time, available,
             &TextStyle { px: time_px, weight: 400, display: true, ..Default::default() })?;
-        time_card.SetOffset(v3(21.0*k, 31.0*k, 0.0))?;
+        // Centre the time and its optional suffix as a single group. Measure the
+        // suffix rather than assuming a fixed glyph width at every DPI.
+        let suffix_card = if suffix.is_empty() { None } else {
+            let style = TextStyle { px: 12.0*k, weight: 600, color: crate::desktop_style::secondary_text(), ..Default::default() };
+            let (visual, width, _) = crate::desktop_style::fitted_visual(c, gfx, &suffix, 36.0*k, &style)?;
+            Some((visual, width))
+        };
+        let suffix_width = suffix_card.as_ref().map_or(0.0, |(_, width)| 2.0*k + width);
+        let time_x = ((card_w - time_w - suffix_width) / 2.0).max(0.0);
+        time_card.SetOffset(v3(time_x, 31.0*k, 0.0))?;
         root.Children()?.InsertAtTop(&time_card)?;
-        if !suffix.is_empty() {
-            crate::desktop_style::text(c, gfx, root, &suffix, 23.0*k + time_w, 54.0*k,
-                36.0*k, 12.0*k, 600, theme::text_2(), false, false)?;
+        if let Some((visual, _)) = suffix_card {
+            visual.SetOffset(v3(time_x + time_w + 2.0*k, 54.0*k, 0.0))?;
+            root.Children()?.InsertAtTop(&visual)?;
         }
         if self.state.prefs.date {
             // The date gets a quiet inset footer like the network and battery
             // cards. Keep it inside the old card bounds and retain long dates.
             crate::desktop_style::tile(c, root, 18.0*k, 99.0*k, card_w - 36.0*k, 25.0*k, 8.0*k, k)?;
-            crate::desktop_style::fitted_text(c, gfx, root, &date, 27.0*k, 103.0*k, 214.0*k,
-                12.0*k, 500, theme::text_2(), false)?;
+            crate::desktop_style::centered_text(c, gfx, root, &date, 27.0*k, 103.0*k, 214.0*k,
+                12.0*k, 500, crate::desktop_style::secondary_text())?;
         }
 
         self.state.drawn = key;
