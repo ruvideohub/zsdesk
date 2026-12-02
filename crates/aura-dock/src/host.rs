@@ -17,7 +17,7 @@ use windows::core::Result;
 use windows::UI::Composition::Compositor;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, IsWindow, SetTimer, TranslateMessage, MSG, WM_TIMER,
+    DispatchMessageW, GetMessageW, IsWindow, SetTimer, TranslateMessage, MSG, WM_TIMER, WM_LBUTTONUP,
 };
 
 use crate::desktop_clock::{DesktopClock, Prefs};
@@ -70,7 +70,7 @@ fn pump<C: Card>(dock: HWND, mut card: C, compositor: &Compositor, gfx: &Gfx, ma
             seen = Instant::now();
             if !unsafe { IsWindow(Some(dock)) }.as_bool() { break; }
         }
-        if msg.message == WM_TIMER && msg.hwnd == window {
+        if msg.message == WM_TIMER && msg.hwnd == window && msg.wParam.0 == TIMER_TICK {
             crate::desktop_layer::keep_below_windows(window);
             if sampled.elapsed() >= Duration::from_secs(1) {
                 sampled = Instant::now();
@@ -89,6 +89,8 @@ fn pump<C: Card>(dock: HWND, mut card: C, compositor: &Compositor, gfx: &Gfx, ma
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // Power-card unlock/lock feedback must not wait for the next one-second tick.
+        if msg.hwnd == window && (msg.message == WM_LBUTTONUP || msg.message == WM_TIMER) { let _ = card.repaint(compositor, gfx); }
     }
     Ok(())
 }

@@ -21,6 +21,7 @@ mod desktop_card_policy;
 mod desktop_calendar;
 mod desktop_weather;
 mod desktop_radio;
+mod desktop_power_policy;
 mod desktop_environment;
 mod desktop_clock;
 mod desktop_layer;
@@ -186,6 +187,7 @@ pub fn run() -> Result<()> {
             "calendar" => host::run_system(dock_arg(&args), desktop_system::Kind::Calendar),
             "weather" => host::run_system(dock_arg(&args), desktop_system::Kind::Weather),
             "radio" => host::run_system(dock_arg(&args), desktop_system::Kind::Radio),
+            "power" => host::run_system(dock_arg(&args), desktop_system::Kind::Power),
             other => {
                 eprintln!("unknown component: {other}");
                 Ok(())
@@ -314,6 +316,7 @@ pub fn run_widgets() -> Result<()> {
         "calendar" => host::run_system(dock, desktop_system::Kind::Calendar),
         "weather" => host::run_system(dock, desktop_system::Kind::Weather),
         "radio" => host::run_system(dock, desktop_system::Kind::Radio),
+        "power" => host::run_system(dock, desktop_system::Kind::Power),
         _ => host::run_clock(dock),
     }
 }

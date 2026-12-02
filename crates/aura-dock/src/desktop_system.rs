@@ -30,17 +30,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::ClockCorner;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { System, Network, Battery, Calendar, Weather, Radio }
+pub enum Kind { System, Network, Battery, Calendar, Weather, Radio, Power }
 
 impl Kind {
     fn title(self) -> &'static str {
-        match self { Self::System => "Система", Self::Network => "Сеть", Self::Battery => "Батарея", Self::Calendar => if crate::strings::russian() { "Календарь" } else { "Calendar" }, Self::Weather => if crate::strings::russian() { "Погода" } else { "Weather" }, Self::Radio => if crate::strings::russian() { "Радио" } else { "Radio" } }
+        match self { Self::System => "Система", Self::Network => "Сеть", Self::Battery => "Батарея", Self::Calendar => if crate::strings::russian() { "Календарь" } else { "Calendar" }, Self::Weather => if crate::strings::russian() { "Погода" } else { "Weather" }, Self::Radio => if crate::strings::russian() { "Радио" } else { "Radio" }, Self::Power => if crate::strings::russian() { "Питание" } else { "Power" } }
     }
     fn menu_message(self) -> u32 {
-        match self { Self::System => crate::dock::WM_APP_SYSTEM_MENU, Self::Network => crate::dock::WM_APP_NETWORK_MENU, Self::Battery => crate::dock::WM_APP_BATTERY_MENU, Self::Calendar => crate::dock::WM_APP_CALENDAR_MENU, Self::Weather => crate::dock::WM_APP_WEATHER_MENU, Self::Radio => crate::dock::WM_APP_RADIO_MENU }
+        match self { Self::System => crate::dock::WM_APP_SYSTEM_MENU, Self::Network => crate::dock::WM_APP_NETWORK_MENU, Self::Battery => crate::dock::WM_APP_BATTERY_MENU, Self::Calendar => crate::dock::WM_APP_CALENDAR_MENU, Self::Weather => crate::dock::WM_APP_WEATHER_MENU, Self::Radio => crate::dock::WM_APP_RADIO_MENU, Self::Power => crate::dock::WM_APP_POWER_MENU }
     }
     fn moved_message(self) -> u32 {
-        match self { Self::System => crate::dock::WM_APP_SYSTEM_MOVED, Self::Network => crate::dock::WM_APP_NETWORK_MOVED, Self::Battery => crate::dock::WM_APP_BATTERY_MOVED, Self::Calendar => crate::dock::WM_APP_CALENDAR_MOVED, Self::Weather => crate::dock::WM_APP_WEATHER_MOVED, Self::Radio => crate::dock::WM_APP_RADIO_MOVED }
+        match self { Self::System => crate::dock::WM_APP_SYSTEM_MOVED, Self::Network => crate::dock::WM_APP_NETWORK_MOVED, Self::Battery => crate::dock::WM_APP_BATTERY_MOVED, Self::Calendar => crate::dock::WM_APP_CALENDAR_MOVED, Self::Weather => crate::dock::WM_APP_WEATHER_MOVED, Self::Radio => crate::dock::WM_APP_RADIO_MOVED, Self::Power => crate::dock::WM_APP_POWER_MOVED }
     }
 }
 
@@ -65,6 +65,8 @@ const BATTERY_EMPTY_X: f32 = 18.0;
 const BATTERY_EMPTY_Y: f32 = 62.0;
 const BATTERY_EMPTY_W: f32 = 232.0;
 const BATTERY_EMPTY_H: f32 = 64.0;
+
+const POWER_CONFIRM_TIMER: usize = 2;
 
 const CLASS: windows::core::PCWSTR = w!("AuraExplorerDesktopSystem");
 
@@ -98,6 +100,7 @@ impl Prefs {
             Kind::Calendar => Self { corner: ClockCorner::TopLeft, scale: 1.0, pos: cfg.calendar_pos.map(|[x,y]| (x,y)), locked: cfg.calendar_locked },
             Kind::Weather => Self { corner: ClockCorner::BottomRight, scale: 1.0, pos: cfg.desktop_weather_pos.map(|[x,y]| (x,y)), locked: cfg.desktop_weather_locked },
             Kind::Radio => Self { corner: ClockCorner::TopRight, scale: 1.0, pos: cfg.desktop_radio_pos.map(|[x,y]| (x,y)), locked: cfg.desktop_radio_locked },
+            Kind::Power => Self { corner: ClockCorner::BottomRight, scale: 1.0, pos: cfg.desktop_power_pos.map(|[x,y]| (x,y)), locked: cfg.desktop_power_locked },
         }
     }
 
@@ -127,6 +130,13 @@ fn decimal(value: f32) -> String {
 
 /// Everything the window procedure touches. Boxed, so the address in `GWLP_USERDATA`
 /// survives the value being moved into the caller's state.
+#[derive(Clone, Copy)]
+struct PowerPress {
+    x: i32, y: i32, grab_x: i32, grab_y: i32,
+    target: Option<crate::desktop_power_policy::Action>,
+    moved: bool,
+}
+
 struct SystemState {
     hwnd: HWND,
     root: ContainerVisual,
@@ -149,6 +159,10 @@ struct SystemState {
     weather_city: String,
     radio_view: Option<crate::desktop_radio::View>,
     radio_seen: Option<std::time::Instant>,
+    power_guard: crate::desktop_power_policy::Guard,
+    power_epoch: std::time::Instant,
+    power_press: Option<PowerPress>,
+    power_pending: Option<crate::desktop_power_policy::Action>,
     /// Pointer offset inside the card while dragging.
     drag: Option<(i32, i32)>,
 }
@@ -187,6 +201,9 @@ impl SystemState {
     /// Read the three numbers. The processor needs two samples, so the first tick draws it
     /// as «…» and the second one shows the truth.
     fn measure(&mut self) -> Vec<Meter> {
+        if self.kind == Kind::Power {
+            return vec![Meter { label: if self.power_pending.is_some() { "pending" } else if self.power_guard.is_locked() { "locked" } else { "unlocked" }, fill: 0.0, text: String::new() }];
+        }
         if self.kind == Kind::Calendar {
             let now = crate::widgets::Now::get();
             return vec![Meter { label: "date", fill: 0.0, text: now.ymd() }];
@@ -220,7 +237,7 @@ impl SystemState {
             Kind::System => meters(&stats, first),
             Kind::Network => network_meters(&stats, first),
             Kind::Battery => battery_meters(),
-            Kind::Calendar | Kind::Weather | Kind::Radio => unreachable!("other cards return before sampling"),
+            Kind::Calendar | Kind::Weather | Kind::Radio | Kind::Power => unreachable!("other cards return before sampling"),
         }
     }
 }
@@ -350,6 +367,10 @@ impl DesktopSystem {
                 weather_city,
                 radio_view: None,
                 radio_seen: None,
+                power_guard: Default::default(),
+                power_epoch: std::time::Instant::now(),
+                power_press: None,
+                power_pending: None,
                 drag: None,
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*state as *const SystemState as isize);
@@ -406,10 +427,35 @@ impl DesktopSystem {
             Kind::Calendar => (if crate::strings::russian() { "ТЕКУЩИЙ МЕСЯЦ" } else { "THIS MONTH" }, "\u{E787}"),
             Kind::Weather => (if crate::strings::russian() { "ТЕКУЩАЯ ПОГОДА" } else { "CURRENT WEATHER" }, "\u{E706}"),
             Kind::Radio => (if crate::strings::russian() { "ОНЛАЙН-РАДИО" } else { "ONLINE RADIO" }, "\u{E189}"),
+            Kind::Power => (if crate::strings::russian() { "УПРАВЛЕНИЕ СИСТЕМОЙ" } else { "SYSTEM CONTROLS" }, "\u{E7E8}"),
         };
         style::header(c, gfx, root, self.state.kind.title(), subtitle, glyph, k)?;
 
         match self.state.kind {
+            Kind::Power => {
+                let ru = crate::strings::russian();
+                for (i, x) in [18.0_f32, 97.0, 176.0].into_iter().enumerate() {
+                    style::tile(c, root, x*k, 74.0*k, 74.0*k, 60.0*k, 12.0*k, k)?;
+                    let (glyph, label) = match i {
+                        0 => ("⇥", if ru { "Выход" } else { "Sign out" }),
+                        1 => ("↻", if ru { "Перезапуск" } else { "Restart" }),
+                        _ => ("⏻", if ru { "Выключить" } else { "Shut down" }),
+                    };
+                    style::centered_text(c, gfx, root, glyph, x*k, 79.0*k, 74.0*k, 21.0*k, 600, theme::text())?;
+                    style::centered_text(c, gfx, root, label, (x+2.0)*k, 111.0*k, 70.0*k, 10.0*k, 600, theme::text())?;
+                }
+                if self.state.power_guard.is_locked() {
+                    // Respect system high contrast instead of forcing a red translucent overlay.
+                    let color = if theme::high_contrast() { theme::surface(1.0) } else { crate::ui::rgba(188, 38, 45, 0.45) };
+                    style::rect(c, root, 12.0*k, 67.0*k, 244.0*k, 73.0*k, 12.0*k, color)?;
+                }
+                let tip = if self.state.power_pending.is_some() {
+                    if ru { "Ожидание подтверждения…" } else { "Waiting for confirmation…" }
+                } else if self.state.power_guard.is_locked() {
+                    if ru { "Нажмите, чтобы разблокировать" } else { "Click to unlock" }
+                } else if ru { "Нажмите вне кнопок, чтобы закрыть" } else { "Click outside the buttons to lock" };
+                style::centered_text(c, gfx, root, tip, 16.0*k, 146.0*k, 236.0*k, 10.0*k, 500, style::secondary_text())?;
+            }
             Kind::Radio => {
                 let waiting = meters[0].label == "waiting";
                 let title = if waiting { if crate::strings::russian() { "Связь с проигрывателем…" } else { "Connecting to player…" } } else { &meters[0].text };
@@ -557,6 +603,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
         }
         WM_LBUTTONDOWN => {
             if let Some(state) = state_of(hwnd) {
+                if state.kind == Kind::Power {
+                    if state.power_pending.is_some() { return LRESULT(0); }
+                    let mut point = POINT::default();
+                    let mut rect = RECT::default();
+                    unsafe { let _ = GetCursorPos(&mut point); let _ = GetWindowRect(hwnd, &mut rect); }
+                    let target = crate::desktop_power_policy::hit((point.x-rect.left) as f32/state.k(), (point.y-rect.top) as f32/state.k());
+                    state.power_press = Some(PowerPress { x: point.x, y: point.y, grab_x: point.x-rect.left, grab_y: point.y-rect.top, target, moved: false });
+                    unsafe { let _ = SetCapture(hwnd); }
+                    return LRESULT(0);
+                }
                 if state.kind == Kind::Radio {
                     let mut point = POINT::default();
                     let mut rect = RECT::default();
@@ -582,6 +638,18 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
         }
         WM_MOUSEMOVE => {
             if let Some(state) = state_of(hwnd) {
+                if state.kind == Kind::Power {
+                    if let Some(mut press) = state.power_press {
+                        let mut pointer = POINT::default();
+                        unsafe { let _ = GetCursorPos(&mut pointer); }
+                        let threshold = (4.0 * state.dpi.max(1.0)).ceil() as i32;
+                        if (pointer.x as i64 - press.x as i64).abs() > threshold as i64 || (pointer.y as i64 - press.y as i64).abs() > threshold as i64 {
+                            press.moved = true;
+                            state.power_press = Some(press);
+                            if !state.prefs.locked { state.drag = Some((press.grab_x, press.grab_y)); }
+                        }
+                    }
+                }
                 if let Some((grab_x, grab_y)) = state.drag {
                     let mut pointer = POINT::default();
                     unsafe {
@@ -598,6 +666,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            if state_of(hwnd).is_some_and(|s| s.kind == Kind::Power) {
+                let action = power_release(hwnd);
+                if let Some(action) = action {
+                    let delay = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.max(300).saturating_add(50);
+                    if unsafe { windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), POWER_CONFIRM_TIMER, delay, None) } != 0 {
+                        if let Some(state) = state_of(hwnd) { state.power_pending = Some(action); }
+                    }
+                }
+                return LRESULT(0);
+            }
             if let Some(state) = state_of(hwnd) {
                 if state.drag.take().is_some() {
                     unsafe {
@@ -620,7 +698,70 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             }
             LRESULT(0)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == POWER_CONFIRM_TIMER => {
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), POWER_CONFIRM_TIMER) };
+            let action = state_of(hwnd).and_then(|state| state.power_pending.take());
+            if let Some(action) = action { power_confirm(action, hwnd); }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED | windows::Win32::UI::WindowsAndMessaging::WM_CANCELMODE => {
+            if let Some(state) = state_of(hwnd) {
+                if state.kind == Kind::Power { state.power_press = None; state.drag = None; }
+            }
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Consume the captured gesture before releasing capture, which can reenter the window proc.
+fn power_release(hwnd: HWND) -> Option<crate::desktop_power_policy::Action> {
+    let action = {
+        let state = state_of(hwnd)?;
+        let press = state.power_press.take()?;
+        let moved_window = state.drag.take().is_some();
+        let mut p = POINT::default();
+        let mut rect = RECT::default();
+        unsafe { let _ = GetCursorPos(&mut p); let _ = GetWindowRect(hwnd, &mut rect); }
+        let threshold = (4.0 * state.dpi.max(1.0)).ceil() as i64;
+        let moved = press.moved || (p.x as i64 - press.x as i64).abs() > threshold || (p.y as i64 - press.y as i64).abs() > threshold;
+        if moved_window {
+            state.prefs.pos = Some((rect.left, rect.top));
+            unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(state.dock), state.kind.moved_message(), WPARAM(rect.left as isize as usize), LPARAM(rect.top as isize)); }
+            None
+        } else if !moved && p.x >= rect.left && p.x < rect.right && p.y >= rect.top && p.y < rect.bottom {
+            let target = crate::desktop_power_policy::hit((p.x-rect.left) as f32/state.k(), (p.y-rect.top) as f32/state.k());
+            if target != press.target { None } else {
+                let now = state.power_epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                let gap = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64;
+                state.power_guard.click(target, now, gap)
+            }
+        } else { None }
+    };
+    unsafe { let _ = ReleaseCapture(); }
+    action
+}
+
+fn power_confirm(action: crate::desktop_power_policy::Action, hwnd: HWND) {
+    use crate::desktop_power_policy::Action;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2, MB_SETFOREGROUND, MB_OK, MB_ICONERROR};
+    let ru = crate::strings::russian();
+    let message = match (action, ru) {
+        (Action::SignOut, true) => "Выйти из системы? Несохранённые данные могут быть потеряны.",
+        (Action::Restart, true) => "Перезагрузить компьютер? Несохранённые данные могут быть потеряны.",
+        (Action::ShutDown, true) => "Выключить компьютер? Несохранённые данные могут быть потеряны.",
+        (Action::SignOut, false) => "Sign out? Unsaved work may be lost.",
+        (Action::Restart, false) => "Restart the computer? Unsaved work may be lost.",
+        (Action::ShutDown, false) => "Shut down the computer? Unsaved work may be lost.",
+    };
+    let wide: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+    let yes = unsafe { MessageBoxW(Some(hwnd), windows::core::PCWSTR(wide.as_ptr()), w!("AuraUI"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND).0 == 6 };
+    if !yes { return; }
+    let accepted = match action { Action::SignOut => laminar_sys::power::sign_out(), Action::Restart => laminar_sys::power::restart(), Action::ShutDown => laminar_sys::power::shut_down() };
+    if !accepted {
+        let error = if ru { "Windows не приняла команду." } else { "Windows did not accept the command." };
+        let wide: Vec<u16> = error.encode_utf16().chain(Some(0)).collect();
+        unsafe { let _ = MessageBoxW(Some(hwnd), windows::core::PCWSTR(wide.as_ptr()), w!("AuraUI"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND); }
     }
 }
 

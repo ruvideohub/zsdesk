@@ -344,6 +344,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           target/desktop-card-policy-tests.exe
           exit $LASTEXITCODE
+      - name: Desktop power widget guard tests
+        shell: pwsh
+        working-directory: aura
+        run: |
+          rustc --edition 2021 --test crates/aura-dock/src/desktop_power_policy.rs -o target/desktop-power-tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          target/desktop-power-tests.exe
+          exit $LASTEXITCODE
       - name: Desktop widget alignment tests
         shell: pwsh
         working-directory: aura

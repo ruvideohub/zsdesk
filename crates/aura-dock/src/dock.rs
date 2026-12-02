@@ -115,6 +115,8 @@ pub const WM_APP_WEATHER_MOVED: u32 = WM_APP + 47;
 pub const WM_APP_RADIO_MENU: u32 = WM_APP + 48;
 pub const WM_APP_RADIO_MOVED: u32 = WM_APP + 49;
 pub const WM_APP_RADIO_REQUEST: u32 = WM_APP + 50;
+pub const WM_APP_POWER_MENU: u32 = WM_APP + 51;
+pub const WM_APP_POWER_MOVED: u32 = WM_APP + 52;
 /// Re-check whether the pointer is over the dock (after a drag that bypassed hover tracking).
 const WM_APP_RESYNC_HOVER: u32 = WM_APP + 5;
 /// The tray icons changed (see tray.rs).
@@ -262,6 +264,9 @@ const CMD_RADIO_LOAD: usize = 3685;
 const CMD_RADIO_CHOOSE: usize = 3686;
 const CMD_RADIO_DEFAULT: usize = 3687;
 const CMD_RADIO_SAVED: usize = 3688;
+const CMD_POWER_WIDGET_DESKTOP: usize = 3689;
+const CMD_POWER_WIDGET_LOCK: usize = 3690;
+const CMD_POWER_WIDGET_HIDE: usize = 3691;
 const CMD_RADIO_STATION_BASE: usize = 100_000;
 /// Widgets on the panel: the section header's list once, then the gallery.
 const CMD_WIDGET_ADD: usize = 81;
@@ -809,8 +814,8 @@ struct Dock {
     system_host: Option<std::process::Child>,
     /// When the load card may be started again after it died.
     system_retry_at: Instant,
-    extra_hosts: [Option<std::process::Child>; 6],
-    extra_retry_at: [Instant; 6],
+    extra_hosts: [Option<std::process::Child>; 7],
+    extra_retry_at: [Instant; 7],
     /// The y the panel's bottom edge sits on. The monitor's bottom edge, unless Windows'
     /// own taskbar is on screen: then it is the top of that taskbar, so the panel goes
     /// above it instead of underneath.
@@ -2379,6 +2384,7 @@ impl Dock {
             MenuItem::item("Weather", CMD_WEATHER_DESKTOP).checked(self.cfg.desktop_weather),
             MenuItem::item("Change Location…", CMD_WEATHER_LOCATION),
             MenuItem::item("Online Radio", CMD_RADIO_DESKTOP).checked(self.cfg.desktop_radio),
+            MenuItem::item("Power Widget", CMD_POWER_WIDGET_DESKTOP).checked(self.cfg.desktop_power),
         ]));
         let mut dock_widgets = Vec::new();
         for (index, id) in DOCK_WIDGETS.iter().enumerate() {
@@ -2779,6 +2785,9 @@ impl Dock {
             CMD_CALENDAR_DESKTOP => self.save_and_apply(|c| c.desktop_calendar = !c.desktop_calendar),
             CMD_CALENDAR_HIDE => self.save_and_apply(|c| c.desktop_calendar = false),
             CMD_CALENDAR_LOCK => self.save_and_apply(|c| c.calendar_locked = !c.calendar_locked),
+            CMD_POWER_WIDGET_DESKTOP => self.save_and_apply(|c| c.desktop_power = !c.desktop_power),
+            CMD_POWER_WIDGET_HIDE => self.save_and_apply(|c| c.desktop_power = false),
+            CMD_POWER_WIDGET_LOCK => self.save_and_apply(|c| c.desktop_power_locked = !c.desktop_power_locked),
             CMD_RADIO_DESKTOP => self.save_and_apply(|c| c.desktop_radio = !c.desktop_radio),
             CMD_RADIO_HIDE => self.save_and_apply(|c| c.desktop_radio = false),
             CMD_RADIO_LOCK => self.save_and_apply(|c| c.desktop_radio_locked = !c.desktop_radio_locked),
@@ -5793,6 +5802,7 @@ impl Dock {
         self.restart_extra(3);
         self.restart_extra(4);
         self.restart_extra(5);
+        self.restart_extra(6);
         if self.launchpad.open {
             // Panels take their glass tint when they open: reopen with the new tint,
             // keeping the Launchpad Settings section the user was on.
@@ -5866,7 +5876,7 @@ impl Dock {
         if old.corner_radius != self.cfg.corner_radius || old.glass_tint != self.cfg.glass_tint || old.extra_blur != self.cfg.extra_blur {
             self.restart_clock();
             self.restart_system();
-            for index in [0, 1, 2, 4, 5] { self.restart_extra(index); }
+            for index in [0, 1, 2, 4, 5, 6] { self.restart_extra(index); }
         }
         if old.per_display_windows != self.cfg.per_display_windows {
             self.rescan();
@@ -5885,6 +5895,9 @@ impl Dock {
         }
         if old.desktop_radio != self.cfg.desktop_radio || old.desktop_radio_pos != self.cfg.desktop_radio_pos || old.desktop_radio_locked != self.cfg.desktop_radio_locked || old.language != self.cfg.language {
             self.restart_extra(5);
+        }
+        if old.desktop_power != self.cfg.desktop_power || old.desktop_power_pos != self.cfg.desktop_power_pos || old.desktop_power_locked != self.cfg.desktop_power_locked || old.language != self.cfg.language {
+            self.restart_extra(6);
         }
         if old.desktop_system != self.cfg.desktop_system
             || old.system_corner != self.cfg.system_corner
@@ -5920,7 +5933,7 @@ impl Dock {
         self.hub.shutdown();
         self.helpers.stop();
         // The desktop cards live in their own processes: they go with the panel.
-        for host in [self.clock_host.take(), self.system_host.take(), self.extra_hosts[0].take(), self.extra_hosts[1].take(), self.extra_hosts[2].take(), self.extra_hosts[3].take(), self.extra_hosts[4].take(), self.extra_hosts[5].take()].into_iter().flatten() {
+        for host in [self.clock_host.take(), self.system_host.take(), self.extra_hosts[0].take(), self.extra_hosts[1].take(), self.extra_hosts[2].take(), self.extra_hosts[3].take(), self.extra_hosts[4].take(), self.extra_hosts[5].take(), self.extra_hosts[6].take()].into_iter().flatten() {
             let mut child = host;
             let _ = child.kill();
             let _ = child.wait();
@@ -6231,6 +6244,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_APP_RADIO_MOVED => {
             let (x, y) = (wp.0 as i32, lp.0 as i32);
             with_dock(|d| d.save_and_apply(|c| c.desktop_radio_pos = Some([x, y])));
+            return LRESULT(0);
+        }
+        WM_APP_POWER_MENU => {
+            with_dock(|d| d.extra_menu(6));
+            return LRESULT(0);
+        }
+        WM_APP_POWER_MOVED => {
+            let (x, y) = (wp.0 as i32, lp.0 as i32);
+            with_dock(|d| d.save_and_apply(|c| c.desktop_power_pos = Some([x, y])));
             return LRESULT(0);
         }
         WM_APP_RADIO_REQUEST => {
@@ -6854,11 +6876,11 @@ impl Dock {
         use std::os::windows::process::CommandExt;
         if !self.is_main_dock() { return; }
         if let Some(mut child) = self.extra_hosts[index].take() { let _ = child.kill(); let _ = child.wait(); }
-        let enabled = match index { 0 => self.cfg.desktop_network, 1 => self.cfg.desktop_battery, 2 => self.cfg.desktop_calendar, 3 => false, 4 => self.cfg.desktop_weather, 5 => self.cfg.desktop_radio, _ => false };
+        let enabled = match index { 0 => self.cfg.desktop_network, 1 => self.cfg.desktop_battery, 2 => self.cfg.desktop_calendar, 3 => false, 4 => self.cfg.desktop_weather, 5 => self.cfg.desktop_radio, 6 => self.cfg.desktop_power, _ => false };
         if !enabled { return; }
         let Ok(panel) = std::env::current_exe() else { return };
         let exe = panel.parent().map(|d| d.join("widgets.exe")).filter(|p| p.is_file()).unwrap_or(panel);
-        let component = match index { 0 => "network", 1 => "battery", 2 => "calendar", 3 => return, 4 => "weather", 5 => "radio", _ => return };
+        let component = match index { 0 => "network", 1 => "battery", 2 => "calendar", 3 => return, 4 => "weather", 5 => "radio", 6 => "power", _ => return };
         match std::process::Command::new(exe).arg("--component").arg(component)
             .arg("--dock").arg(format!("{:#x}", self.hwnd.0 as isize))
             .arg("--parent").arg(std::process::id().to_string())
@@ -6870,8 +6892,8 @@ impl Dock {
 
     pub(super) fn supervise_extras(&mut self) {
         if !self.is_main_dock() { return; }
-        for i in 0..6 {
-            let enabled = match i { 0 => self.cfg.desktop_network, 1 => self.cfg.desktop_battery, 2 => self.cfg.desktop_calendar, 3 => false, 4 => self.cfg.desktop_weather, 5 => self.cfg.desktop_radio, _ => false };
+        for i in 0..7 {
+            let enabled = match i { 0 => self.cfg.desktop_network, 1 => self.cfg.desktop_battery, 2 => self.cfg.desktop_calendar, 3 => false, 4 => self.cfg.desktop_weather, 5 => self.cfg.desktop_radio, 6 => self.cfg.desktop_power, _ => false };
             if !enabled { continue; }
             let running = self.extra_hosts[i].as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
             let now = Instant::now();
@@ -6909,6 +6931,7 @@ impl Dock {
             1 => (self.cfg.desktop_battery, self.cfg.battery_locked, "Батарея", CMD_BATTERY_LOCK, CMD_BATTERY_HIDE),
             2 => (self.cfg.desktop_calendar, self.cfg.calendar_locked, if crate::strings::russian() { "Календарь" } else { "Calendar" }, CMD_CALENDAR_LOCK, CMD_CALENDAR_HIDE),
             4 => (self.cfg.desktop_weather, self.cfg.desktop_weather_locked, if crate::strings::russian() { "Погода" } else { "Weather" }, CMD_WEATHER_LOCK, CMD_WEATHER_HIDE),
+            6 => (self.cfg.desktop_power, self.cfg.desktop_power_locked, if crate::strings::russian() { "Питание" } else { "Power" }, CMD_POWER_WIDGET_LOCK, CMD_POWER_WIDGET_HIDE),
             5 => (self.cfg.desktop_radio, self.cfg.desktop_radio_locked, if crate::strings::russian() { "Радио" } else { "Radio" }, CMD_RADIO_LOCK, CMD_RADIO_HIDE),
             _ => return,
         };
@@ -7228,8 +7251,8 @@ pub fn run(opts: Options, started: Instant) -> Result<()> {
             clock_retry_at: Instant::now(),
             system_host: None,
             system_retry_at: Instant::now(),
-            extra_hosts: [None, None, None, None, None, None],
-            extra_retry_at: [Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now()],
+            extra_hosts: [None, None, None, None, None, None, None],
+            extra_retry_at: [Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now()],
             floor_y: 0,
             panel_top: false,
             band_topmost: false,

@@ -128,6 +128,7 @@ fn lookup(text: &str) -> Option<&'static str> {
         "Notes" => "Заметки",
         "Edit notes…" => "Редактировать заметки…",
         "Online Radio" => "Онлайн-радио",
+        "Power Widget" => "Питание",
         "Loading stations…" => "Загрузка станций…",
         "Playlist change failed" => "Не удалось изменить плейлист",
         "Playlist stream unsupported" => "Вложенный плейлист не поддерживается",
