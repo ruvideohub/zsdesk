@@ -16,3 +16,4 @@ pub mod path;
 pub mod desktop_style;
 
 pub mod icon_shape;
+pub mod icon_shape_store;

@@ -630,12 +630,21 @@ impl FenceWin {
                     }
                     let icon_rect = rf(cell.icon);
                     let opacity = if entry.ghosted || self.cut_keys.contains(&entry.key) { 0.5 } else { 1.0 };
+                    let size = icon_rect.w.min(icon_rect.h);
+                    let x = icon_rect.x + (icon_rect.w-size)/2.0;
+                    let y = icon_rect.y + (icon_rect.h-size)/2.0;
+                    let content_rect = if let Some(p) = aura_core::icon_shape::plate(aura_core::icon_shape::current(), x, y, size) {
+                        let plate = RectF::new(p.x, p.y, p.size, p.size);
+                        if high_contrast { cv.stroke_round(plate, p.radius, col(palette.border), sf(1.0).max(1.0)); }
+                        else { cv.round(plate, p.radius, col(palette.hover).with_alpha(opacity)); }
+                        RectF::new(p.icon_x, p.icon_y, p.icon_size, p.icon_size)
+                    } else { icon_rect };
                     match bitmap {
                         Some(bitmap) => {
                             let (bw, bh) = bitmap_size(bitmap);
-                            cv.image(bitmap, fit(icon_rect, bw, bh), opacity);
+                            cv.image(bitmap, fit(content_rect, bw, bh), opacity);
                         }
-                        None => cv.glyph(if entry.is_container() { glyph::FOLDER } else { "\u{E8A5}" }, icon_rect, icon_rect.h * 0.7, col(palette.text_secondary).with_alpha(opacity)),
+                        None => cv.glyph(if entry.is_container() { glyph::FOLDER } else { "\u{E8A5}" }, content_rect, content_rect.h * 0.7, col(palette.text_secondary).with_alpha(opacity)),
                     }
                     if entry.is_link && fence.view == FenceView::Icons {
                         // Shortcut overlay arrow, like the desktop.

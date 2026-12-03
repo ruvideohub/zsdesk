@@ -275,6 +275,7 @@ const CMD_AUDIO_DEVICE_BASE: usize = 200_000;
 const CMD_AUDIO_DEVICE_LIMIT: usize = 512;
 const CMD_RADIO_BROWSE: usize = 3693;
 const CMD_WALLPAPER_CATALOG: usize = 3694;
+const CMD_ICON_SHAPE_BASE: usize = 3695;
 const CMD_RADIO_STATION_BASE: usize = 100_000;
 /// Widgets on the panel: the section header's list once, then the gallery.
 const CMD_WIDGET_ADD: usize = 81;
@@ -659,6 +660,7 @@ struct Dock {
     opts: Options,
     started: Instant,
     cfg: Config,
+    icon_shape_seen: aura_core::icon_shape::IconShape,
     monitor: RECT,
     scale: f32,
     compositor: Compositor,
@@ -1446,11 +1448,26 @@ impl Dock {
             } else if it.is_icon() {
                 slot.SetSize(v2(geo.b, geo.b))?;
                 slot.SetCenterPoint(v3(0.0, geo.pivot_y(), 0.0))?;
-                let tile = c.CreateSpriteVisual()?;
-                tile.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-                tile.SetBrush(&self.brushes[&it.key])?;
-                slot.Children()?.InsertAtTop(&tile)?;
-                self.tiles.push(Some(tile.cast()?));
+                if let Some(p) = aura_core::icon_shape::plate(aura_core::icon_shape::current(), 0.0, 0.0, geo.b) {
+                    // Animate the plate and original icon together, retaining the existing slot/hitbox.
+                    let tile = c.CreateContainerVisual()?;
+                    tile.SetSize(v2(geo.b, geo.b))?;
+                    let (plate, _, _) = crate::ui::rounded(&c, p.size, p.size, p.radius, crate::ui::theme::fill_2())?;
+                    tile.Children()?.InsertAtTop(&plate)?;
+                    let icon = c.CreateSpriteVisual()?;
+                    icon.SetBrush(&self.brushes[&it.key])?;
+                    icon.SetSize(v2(p.icon_size, p.icon_size))?;
+                    icon.SetOffset(v3(p.icon_x, p.icon_y, 0.0))?;
+                    tile.Children()?.InsertAtTop(&icon)?;
+                    slot.Children()?.InsertAtTop(&tile)?;
+                    self.tiles.push(Some(tile.cast()?));
+                } else {
+                    let tile = c.CreateSpriteVisual()?;
+                    tile.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                    tile.SetBrush(&self.brushes[&it.key])?;
+                    slot.Children()?.InsertAtTop(&tile)?;
+                    self.tiles.push(Some(tile.cast()?));
+                }
             } else {
                 let line = c.CreateSpriteVisual()?;
                 line.SetBrush(&c.CreateColorBrushWithColor(crate::ui::theme::ink(0.34))?)?;
@@ -2383,6 +2400,11 @@ impl Dock {
             m.push(MenuItem::item("Remove Separator", CMD_REMOVE_SEP_BASE + sep));
             m.push(MenuItem::sep());
         }
+        let current_shape = aura_core::icon_shape::current();
+        let ru = crate::strings::russian();
+        let shapes = [aura_core::icon_shape::IconShape::Original, aura_core::icon_shape::IconShape::Square, aura_core::icon_shape::IconShape::Rounded, aura_core::icon_shape::IconShape::Circle];
+        let labels = if ru { ["Оригинал", "Квадрат", "Скруглённый квадрат", "Круг"] } else { ["Original", "Square", "Rounded square", "Circle"] };
+        m.push(MenuItem::submenu(if ru { "Форма значков" } else { "Icon shape" }, shapes.iter().enumerate().map(|(i, shape)| MenuItem::item(labels[i], CMD_ICON_SHAPE_BASE+i).checked(*shape == current_shape)).collect()));
         m.push(MenuItem::item("Automatically Hide the Dock", CMD_AUTOHIDE).checked(self.cfg.auto_hide));
         m.push(MenuItem::item("Magnification", CMD_MAGNIFY).checked(self.cfg.magnify));
         m.push(MenuItem::item("Hide the Windows Taskbar", CMD_TASKBAR).checked(self.cfg.hide_windows_taskbar));
@@ -2812,6 +2834,17 @@ impl Dock {
                     self.services.send(Req::SetAudioDevice { input, id });
                 }
             }
+            cmd if (CMD_ICON_SHAPE_BASE..CMD_ICON_SHAPE_BASE+4).contains(&cmd) => {
+                let shape = [aura_core::icon_shape::IconShape::Original, aura_core::icon_shape::IconShape::Square, aura_core::icon_shape::IconShape::Rounded, aura_core::icon_shape::IconShape::Circle][cmd-CMD_ICON_SHAPE_BASE];
+                match aura_core::icon_shape_store::save(shape) {
+                    Ok(()) => { aura_core::icon_shape::set_current(shape); self.icon_shape_seen = shape; self.refresh(true); if self.launchpad.open { self.lp_render("all"); } },
+                    Err(error) => {
+                        let message = if crate::strings::russian() { format!("Не удалось сохранить форму значков: {error}") } else { format!("Could not save icon shape: {error}") };
+                        let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+                        unsafe { let _ = MessageBoxW(Some(self.hwnd), windows::core::PCWSTR(message.as_ptr()), w!("AuraDock"), MB_OK | MB_ICONERROR); }
+                    }
+                }
+            },
             CMD_WALLPAPER_CATALOG => crate::wallpaper_browser::open(self.hwnd,crate::strings::russian()),
             CMD_RADIO_LOAD => self.hub.radio_load(),
             CMD_RADIO_BROWSE => self.open_radio_browser(),
@@ -6407,6 +6440,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                 }
                 T_WIDGETS => {
+                    if let Ok(shape) = aura_core::icon_shape_store::load() {
+                        aura_core::icon_shape::set_current(shape);
+                        if shape != d.icon_shape_seen {
+                            d.icon_shape_seen = shape;
+                            d.refresh(true);
+                            if d.launchpad.open { d.lp_render("all"); }
+                        }
+                    }
                     d.check_taskbar_guard();
                     if d.retheme_pending {
                         d.retheme_pending = false;
@@ -7110,6 +7151,7 @@ fn primary_monitor() -> RECT {
 
 pub fn run(opts: Options, started: Instant) -> Result<()> {
     let integrate = !(opts.measure || opts.demo_hover || opts.demo.is_some());
+    if let Ok(shape) = aura_core::icon_shape_store::load() { aura_core::icon_shape::set_current(shape); }
 
     // Settings: first run writes defaults with the apps installed on this PC.
     let loaded = Config::load();
@@ -7203,6 +7245,7 @@ pub fn run(opts: Options, started: Instant) -> Result<()> {
             started,
             geo: Geo::new(&[], &cfg, scale, (monitor.right - monitor.left) as f32, false),
             cfg,
+            icon_shape_seen: aura_core::icon_shape::current(),
             monitor,
             scale,
             backdrop: test_backdrop(&compositor).map(Ok).unwrap_or_else(|| compositor.CreateHostBackdropBrush()?.cast())?,

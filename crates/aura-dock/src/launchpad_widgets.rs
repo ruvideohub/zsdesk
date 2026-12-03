@@ -181,7 +181,15 @@ impl Launchpad {
                 Some(k) => d.tray.iter().find(|t| t.key == k).and_then(|t| t.brush.as_ref()),
                 None => d.brushes.get(id),
             };
-            Self::icon(c, &body, brush, x * s, y * s, sz * s)?;
+            if id.starts_with("tray:") {
+                if let Some(brush) = brush {
+                    let sp = c.CreateSpriteVisual()?;
+                    sp.SetBrush(brush)?;
+                    sp.SetSize(v2(sz*s, sz*s))?;
+                    sp.SetOffset(v3((x*s).round(), (y*s).round(), 0.0))?;
+                    body.Children()?.InsertAtTop(&sp)?;
+                } else { Self::rect(c, &body, x*s, y*s, sz*s, sz*s, sz*s*0.22, theme::ink(0.10))?; }
+            } else { Self::icon(c, &body, brush, x * s, y * s, sz * s)?; }
         }
         vis.Children()?.InsertAtTop(&body)?;
         // Grip: a small pill of dots at the top, shown while the pointer is over the card.

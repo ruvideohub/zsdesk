@@ -610,10 +610,14 @@ impl Launchpad {
     fn icon(c: &Compositor, parent: &ContainerVisual, b: Option<&CompositionSurfaceBrush>, x: f32, y: f32, size: f32) -> Result<()> {
         match b {
             Some(b) => {
+                let (ix, iy, icon_size) = if let Some(p) = aura_core::icon_shape::plate(aura_core::icon_shape::current(), x.round(), y.round(), size) {
+                    Self::rect(c, parent, p.x, p.y, p.size, p.size, p.radius, theme::fill_2())?;
+                    (p.icon_x, p.icon_y, p.icon_size)
+                } else { (x.round(), y.round(), size) };
                 let sp = c.CreateSpriteVisual()?;
                 sp.SetBrush(b)?;
-                sp.SetSize(v2(size, size))?;
-                sp.SetOffset(v3(x.round(), y.round(), 0.0))?;
+                sp.SetSize(v2(icon_size, icon_size))?;
+                sp.SetOffset(v3(ix, iy, 0.0))?;
                 parent.Children()?.InsertAtTop(&sp)?;
             }
             None => {

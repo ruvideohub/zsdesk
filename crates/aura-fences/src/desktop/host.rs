@@ -348,6 +348,7 @@ impl DesktopHost {
             modal_holds:HashMap::new(),pending_menu:None,incoming_drag:None,drag_geometry:Vec::new(),drag_anchor:None,last_drop:None,last_drop_route:None,
             taskbar_created, palette: FencePalette::new(Mode::Dark, 55), drop_delegate: None, drop_data: None, internal_drag: None,internal_drag_data:None,drag_has_paths:false,drag_is_internal:false, tray: false,tray_version4:false,
             merge_target: None, tab_hover: None };
+        if let Ok(shape) = aura_core::icon_shape_store::load() { aura_core::icon_shape::set_current(shape); }
         host.update_palette();
         super::fence::set_blur(host.config.settings.blur);
         super::fence::set_corner_radius(host.config.settings.corner_radius);
@@ -439,10 +440,15 @@ impl DesktopHost {
     /// A Dock settings change is a separate-process file update, not a Windows
     /// theme message. Check periodically, without changing the Fences profile.
     pub fn refresh_shared_theme(&mut self) {
+        let mut changed = false;
         if self.config.settings.theme == FenceTheme::Dock && self.fence_dark() != self.last_fence_dark {
             self.update_palette();
-            self.render_all();
+            changed = true;
         }
+        if let Ok(shape) = aura_core::icon_shape_store::load() {
+            if shape != aura_core::icon_shape::current() { aura_core::icon_shape::set_current(shape); changed = true; }
+        }
+        if changed { self.render_all(); }
     }
 
     /// Apply only appearance fields: a long-lived settings window must not
@@ -2516,6 +2522,12 @@ impl DesktopHost {
             entry(if s.hidden { aura_core::i18n::text("显示全部格子") } else { aura_core::i18n::text("隐藏全部格子") }, "toggle-hidden", true, false),
             entry(aura_core::i18n::text("双击桌面空白处隐藏/显示格子"), "double-click", true, s.double_click_toggle),
             entry(aura_core::i18n::text("外观设置…"), "appearance-panel", true, false),
+            submenu(aura_core::i18n::text("图标形状"), vec![
+                entry(aura_core::i18n::text("原始图标"), "icon-shape-original", true, aura_core::icon_shape::current() == aura_core::icon_shape::IconShape::Original),
+                entry(aura_core::i18n::text("方形图标"), "icon-shape-square", true, aura_core::icon_shape::current() == aura_core::icon_shape::IconShape::Square),
+                entry(aura_core::i18n::text("圆角方形图标"), "icon-shape-rounded", true, aura_core::icon_shape::current() == aura_core::icon_shape::IconShape::Rounded),
+                entry(aura_core::i18n::text("圆形图标"), "icon-shape-circle", true, aura_core::icon_shape::current() == aura_core::icon_shape::IconShape::Circle),
+            ]),
             entry(aura_core::i18n::text("文件夹格子内打开子文件夹"), "browse-inside", true, s.browse_inside),
             entry(aura_core::i18n::text("鼠标悬停展开折叠的格子"), "hover-expand", true, s.hover_expand),
             entry(aura_core::i18n::text("隐藏托盘图标"), "hide-tray", true, s.hide_tray),
@@ -2543,6 +2555,14 @@ impl DesktopHost {
         let fid = fence_id.unwrap_or(0);
         match id {
             "appearance-panel" => return After::Appearance {fence:fence_id,point},
+            id if id.starts_with("icon-shape-") => {
+                if let Some(shape) = aura_core::icon_shape::IconShape::parse(&id["icon-shape-".len()..]) {
+                    match aura_core::icon_shape_store::save(shape) {
+                        Ok(()) => { aura_core::icon_shape::set_current(shape); self.render_all(); },
+                        Err(error) => self.notify_error(&aura_core::tr_format!("无法保存图标形状：{error}", error=error)),
+                    }
+                }
+            },
             "folder-system-menu" if self.target_folder(fid).is_some()=>return After::FolderSystemMenu{fence:fid,point},
             "paste" if self.target_folder(fid).is_some()=>return After::Verb{fence:fid,verb:"paste",background:true},
             "profile-folder"|"profile-default"=>return After::ProfileDirectory{reset:id=="profile-default"},

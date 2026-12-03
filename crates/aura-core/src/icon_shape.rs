@@ -5,6 +5,16 @@
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IconShape { #[default] Original, Square, Rounded, Circle }
 
+use std::sync::atomic::{AtomicU8,Ordering};
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+impl IconShape {
+    pub fn as_str(self) -> &'static str { match self {Self::Original=>"original",Self::Square=>"square",Self::Rounded=>"rounded",Self::Circle=>"circle"} }
+    pub fn parse(s: &str) -> Option<Self> { match s {"original"=>Some(Self::Original),"square"=>Some(Self::Square),"rounded"=>Some(Self::Rounded),"circle"=>Some(Self::Circle),_=>None} }
+    fn code(self) -> u8 { match self {Self::Original=>0,Self::Square=>1,Self::Rounded=>2,Self::Circle=>3} }
+}
+pub fn current() -> IconShape { match CURRENT.load(Ordering::Acquire) {1=>IconShape::Square,2=>IconShape::Rounded,3=>IconShape::Circle,_=>IconShape::Original} }
+pub fn set_current(shape: IconShape) { CURRENT.store(shape.code(),Ordering::Release); }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IconPlate {
     /// Square plate, in caller coordinates.
