@@ -161,6 +161,19 @@ pub fn rounded(
     Ok((sv, geom, shape))
 }
 
+/// Optional app-icon plate. In high contrast, use system window colours and a
+/// visible outline rather than the ordinary translucent glass tint.
+pub fn icon_plate(c: &Compositor, size: f32, radius: f32) -> Result<ShapeVisual> {
+    let contrast = theme::high_contrast();
+    let fill = if contrast { theme::surface(1.0) } else { theme::fill_2() };
+    let (visual, _, shape) = rounded(c, size, size, radius, fill)?;
+    if contrast {
+        shape.SetStrokeBrush(&c.CreateColorBrushWithColor(theme::ink(0.5))?)?;
+        shape.SetStrokeThickness((size / 48.0).max(1.0))?;
+    }
+    Ok(visual)
+}
+
 /// A sprite showing a surface at its natural pixel size.
 pub fn surface_sprite(c: &Compositor, surface: &CompositionDrawingSurface, w: f32, h: f32) -> Result<SpriteVisual> {
     let s = c.CreateSpriteVisual()?;

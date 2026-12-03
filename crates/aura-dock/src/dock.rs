@@ -1452,7 +1452,7 @@ impl Dock {
                     // Animate the plate and original icon together, retaining the existing slot/hitbox.
                     let tile = c.CreateContainerVisual()?;
                     tile.SetSize(v2(geo.b, geo.b))?;
-                    let (plate, _, _) = crate::ui::rounded(&c, p.size, p.size, p.radius, crate::ui::theme::fill_2())?;
+                    let plate = crate::ui::icon_plate(&c, p.size, p.radius)?;
                     tile.Children()?.InsertAtTop(&plate)?;
                     let icon = c.CreateSpriteVisual()?;
                     icon.SetBrush(&self.brushes[&it.key])?;

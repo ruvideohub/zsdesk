@@ -611,7 +611,9 @@ impl Launchpad {
         match b {
             Some(b) => {
                 let (ix, iy, icon_size) = if let Some(p) = aura_core::icon_shape::plate(aura_core::icon_shape::current(), x.round(), y.round(), size) {
-                    Self::rect(c, parent, p.x, p.y, p.size, p.size, p.radius, theme::fill_2())?;
+                    let plate = ui::icon_plate(c, p.size, p.radius)?;
+                    plate.SetOffset(v3(p.x, p.y, 0.0))?;
+                    parent.Children()?.InsertAtTop(&plate)?;
                     (p.icon_x, p.icon_y, p.icon_size)
                 } else { (x.round(), y.round(), size) };
                 let sp = c.CreateSpriteVisual()?;
