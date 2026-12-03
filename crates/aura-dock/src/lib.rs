@@ -75,6 +75,7 @@ mod tray_mini_layout;
 mod tray_strip;
 mod ui;
 mod updater;
+mod wallpaper_browser;
 mod widgets;
 mod winkey;
 

@@ -269,6 +269,7 @@ const CMD_RADIO_SAVED: usize = 3688;
 const CMD_POWER_WIDGET_DESKTOP: usize = 3689;
 const CMD_POWER_WIDGET_LOCK: usize = 3690;
 const CMD_POWER_WIDGET_HIDE: usize = 3691;
+const CMD_WALLPAPER_CATALOG: usize = 3694;
 const CMD_RADIO_STATION_BASE: usize = 100_000;
 /// Widgets on the panel: the section header's list once, then the gallery.
 const CMD_WIDGET_ADD: usize = 81;
@@ -2399,6 +2400,7 @@ impl Dock {
         dock_widgets.push(MenuItem::item("More Widgets…", CMD_WIDGET_ADD));
         m.push(MenuItem::submenu("Dock Widgets", dock_widgets));
         m.push(MenuItem::sep());
+        m.push(MenuItem::item(if crate::strings::russian() { "Обои Wallhaven…" } else { "Wallhaven wallpapers…" }, CMD_WALLPAPER_CATALOG));
         m.push(MenuItem::item("Dock Settings…", CMD_SETTINGS));
         if crate::updater::installed() {
         }
@@ -2796,6 +2798,7 @@ impl Dock {
             CMD_RADIO_PREV => self.hub.radio.next(false),
             CMD_RADIO_TOGGLE => self.hub.radio_toggle(),
             CMD_RADIO_NEXT => self.hub.radio.next(true),
+            CMD_WALLPAPER_CATALOG => crate::wallpaper_browser::open(self.hwnd,crate::strings::russian()),
             CMD_RADIO_LOAD => self.hub.radio_load(),
             CMD_RADIO_CHOOSE => self.hub.radio_choose(),
             CMD_RADIO_DEFAULT | CMD_RADIO_SAVED => {

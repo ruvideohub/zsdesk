@@ -1,4 +1,4 @@
-//! Work-in-progress: bounded, SFW-only Wallhaven search. Does not apply images.
+//! Bounded, SFW-only Wallhaven search and file download.
 //! All network calls are blocking and must run off the UI thread.
 use serde_json::Value;
 
@@ -62,11 +62,61 @@ fn parse_response(v: &Value) -> Result<Vec<Wallpaper>, &'static str> {
 /// Fetch a single page (up to 24), without an account or API key. No image is downloaded.
 pub fn search(query: &str, category: Category, order: Order, page: u32) -> Result<Vec<Wallpaper>, String> {
     let url=search_url(query,category,order,page).map_err(str::to_owned)?;
-    let response=crate::http::get(&url,&[])?;
+    let response=crate::http::get_no_redirect(&url,&[])?;
     if response.status == 429 {return Err("Wallhaven rate limit; try again later".into());}
     if !response.ok() {return Err(format!("Wallhaven returned HTTP {}",response.status));}
     let json=response.json().ok_or("Unexpected response")?;
     parse_response(&json).map_err(str::to_owned)
+}
+
+fn valid_image_signature(bytes: &[u8], extension: &str) -> bool {
+    if bytes.len() < 1024 { return false; }
+    match extension {
+        "jpg" => bytes.starts_with(&[0xff,0xd8,0xff]),
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        _ => false,
+    }
+}
+
+/// Store only into the dedicated cache folder. No existing file is ever overwritten.
+fn save_image(dir: &std::path::Path, item: &Wallpaper, body: &[u8]) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    if !valid_image_signature(body,item.extension) {return Err("Not a valid image download".into());}
+    std::fs::create_dir_all(dir).map_err(|_| "Cannot create wallpaper folder")?;
+    let final_path=dir.join(format!("wallhaven-{}.{}",item.id,item.extension));
+    if final_path.exists() {
+        // Never replace or remove anything at an existing path, even corrupt files.
+        let metadata=std::fs::metadata(&final_path).map_err(|_| "Cannot inspect cached wallpaper")?;
+        if !metadata.is_file() || metadata.len()>16*1024*1024 { return Err("Existing wallpaper cache is invalid".into()); }
+        use std::io::Read;
+        let file=std::fs::File::open(&final_path).map_err(|_| "Cannot read cached wallpaper")?;
+        let mut data=Vec::new();
+        file.take(16*1024*1024+1).read_to_end(&mut data).map_err(|_| "Cannot read cached wallpaper")?;
+        return if data.len() <= 16*1024*1024 && valid_image_signature(&data,item.extension) {Ok(final_path)} else {Err("Existing wallpaper cache is invalid".into())};
+    }
+    let temp=dir.join(format!(".wallhaven-{}-{}-{}.part",item.id,std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));
+    // Only delete the temporary path after we have successfully created it.
+    let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_| "Cannot create temporary wallpaper")?;
+    let result=(|| -> Result<(),String> {
+        file.write_all(body).and_then(|_| file.sync_all()).map_err(|_| "Cannot save wallpaper")?;
+        drop(file);
+        // Hard-link publishes atomically, and fails rather than overwriting an existing path.
+        std::fs::hard_link(&temp,&final_path).map_err(|_| "Cannot publish wallpaper file")?;
+        Ok(())
+    })();
+    let _=std::fs::remove_file(&temp);
+    result?; Ok(final_path)
+}
+
+/// Download a selected result. Call on a worker thread. Existing backgrounds are untouched;
+/// the caller must explicitly apply the returned path. Redirects are rejected.
+pub fn download(item: &Wallpaper) -> Result<std::path::PathBuf,String> {
+    let response=crate::http::get_no_redirect(&item.image_url(),&[])?;
+    if !response.ok() { return Err(format!("Wallhaven image returned HTTP {}",response.status)); }
+    let base=std::env::var_os("LOCALAPPDATA").ok_or("No local application folder")?;
+    save_image(&std::path::PathBuf::from(base).join("AuraUI").join("Wallhaven"),item,&response.body)
 }
 
 #[cfg(test)]
@@ -84,6 +134,19 @@ mod tests {
         for (key,value) in [("id",json!("../bad")),("purity",json!("nsfw")),("file_type",json!("image/svg+xml")),("dimension_x",json!(0)),("dimension_y",json!(999999)),("category",json!("unknown"))] {
             let mut e=entry(); e[key]=value; assert!(parse_entry(&e).is_none(),"{key}");
         }
+    }
+    #[test] fn storage_refuses_overwrite_and_bad_content() {
+        let w=parse_entry(&entry()).unwrap();
+        let dir=std::env::temp_dir().join(format!("wallhaven-test-{}",std::process::id()));
+        let _=std::fs::remove_dir_all(&dir);
+        assert!(save_image(&dir,&w,&vec![0;1024]).is_err());
+        let mut image=vec![0;1500]; image[..3].copy_from_slice(&[0xff,0xd8,0xff]);
+        let path=save_image(&dir,&w,&image).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(),image);
+        std::fs::write(&path,b"user data").unwrap();
+        assert!(save_image(&dir,&w,&image).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),b"user data");
+        let _=std::fs::remove_dir_all(&dir);
     }
     #[test] fn bounded_response_and_fixed_filter() {
         assert_eq!(parse_response(&json!({"data":vec![entry(); 30]})).unwrap().len(),24);
