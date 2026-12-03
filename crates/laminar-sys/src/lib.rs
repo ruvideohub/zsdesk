@@ -59,6 +59,7 @@ pub mod stats;
 pub mod theme;
 pub mod update;
 pub mod weather;
+pub mod wallhaven_catalog;
 pub mod worldtime;
 
 mod util;
