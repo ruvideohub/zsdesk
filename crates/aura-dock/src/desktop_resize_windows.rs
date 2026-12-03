@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, PostM
 use crate::desktop_resize_policy::{self as policy, Rect, Edges};
 
 #[derive(Clone, Copy)]
-struct Gesture { hwnd: HWND, initial: Rect, start: POINT, edges: Edges, screen: Rect, min: (i32,i32), max: (i32,i32) }
+struct Gesture { hwnd: HWND, initial: Rect, start: POINT, edges: Edges, screen: Rect, min: (i32,i32), max: (i32,i32), base: (f32,f32) }
 thread_local! { static GESTURE: Cell<Option<Gesture>> = const { Cell::new(None) }; }
 pub fn active(hwnd: HWND) -> bool { GESTURE.with(|s| s.get().is_some_and(|g| g.hwnd == hwnd)) }
 fn bounds(r: RECT) -> Rect { Rect { left:r.left, top:r.top, right:r.right, bottom:r.bottom } }
@@ -35,12 +35,13 @@ pub fn handle(hwnd: HWND, msg: u32, locked: bool, monitor: RECT, dpi: f32, dock:
             let d=dpi.max(1.0);
             let g=Gesture { hwnd, initial:bounds(r), start:p, edges:e, screen:bounds(monitor),
                 min:((base.0*0.75*d).round() as i32,(base.1*0.75*d).round() as i32),
-                max:((800.0*d).round() as i32,(600.0*d).round() as i32) };
+                max:((800.0*d).round() as i32,(600.0*d).round() as i32), base };
             GESTURE.with(|s| s.set(Some(g))); unsafe { let _=SetCapture(hwnd); } true
         }
         WM_MOUSEMOVE if current.is_some() => {
             let g=current.unwrap(); let Some((_,p))=geometry(hwnd) else {return true};
-            let r=policy::resized(g.initial,g.screen,g.edges,p.x.saturating_sub(g.start.x),p.y.saturating_sub(g.start.y),g.min,g.max);
+            let dx=p.x.saturating_sub(g.start.x); let dy=p.y.saturating_sub(g.start.y);
+            let r=if (!(g.edges.left || g.edges.right) || dx==0) && (!(g.edges.top || g.edges.bottom) || dy==0) { g.initial } else { policy::resized_proportional(g.initial,g.screen,g.edges,dx,dy,g.min,g.max,g.base) };
             unsafe { let _=SetWindowPos(hwnd,None,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER); } true
         }
         WM_LBUTTONUP if current.is_some() => {
