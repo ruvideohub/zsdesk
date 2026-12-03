@@ -72,7 +72,8 @@ pub fn physical_size(hwnd: HWND, fallback: (i32,i32)) -> (i32,i32) {
 }
 pub fn fit(hwnd: HWND, fallback: (i32,i32), base: (f32,f32), dpi: f32) -> (f32,f32,f32) {
     let (w,h)=physical_size(hwnd,fallback);
-    policy::fit(w as f32,h as f32,base.0,base.1,1.5*dpi.max(1.0))
+    let (k,x,y) = policy::fit(w as f32,h as f32,base.0,base.1,4.0*dpi.max(1.0));
+    (k,x.round(),y.round())
 }
 pub fn logical_point(hwnd: HWND, fallback: (i32,i32), base: (f32,f32), dpi: f32, x:i32,y:i32) -> (f32,f32) {
     let (k,ox,oy)=fit(hwnd,fallback,base,dpi); ((x as f32-ox)/k,(y as f32-oy)/k)

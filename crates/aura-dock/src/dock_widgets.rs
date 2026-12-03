@@ -339,6 +339,11 @@ impl Dock {
     pub(super) fn on_widget_replies(&mut self) {
         // Collect finished jobs first: a place lookup only lands in `geocoded` here.
         let changed = self.hub.take_replies();
+        if self.radio_browser_pending && !self.hub.radio.loading {
+            self.radio_browser_pending = false;
+            // No nested native dialog while the Dock RefCell is borrowed.
+            crate::radio_browser::open(self.hwnd, self.hub.radio.stations.clone(), crate::strings::russian());
+        }
         let geo = self.hub.geocoded.take();
         if let Some((city, res)) = geo {
             // Only the answer this open form is waiting for (not one from a cancelled or

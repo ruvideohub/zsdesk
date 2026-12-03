@@ -119,6 +119,7 @@ pub const WM_APP_POWER_MENU: u32 = WM_APP + 51;
 pub const WM_APP_POWER_MOVED: u32 = WM_APP + 52;
 pub const WM_APP_WIDGET_RESIZED: u32 = WM_APP + 53;
 pub const WM_APP_WIDGET_REPAINT: u32 = WM_APP + 54;
+pub const WM_APP_RADIO_BROWSER_SELECT: u32 = WM_APP + 55;
 /// Re-check whether the pointer is over the dock (after a drag that bypassed hover tracking).
 const WM_APP_RESYNC_HOVER: u32 = WM_APP + 5;
 /// The tray icons changed (see tray.rs).
@@ -269,6 +270,7 @@ const CMD_RADIO_SAVED: usize = 3688;
 const CMD_POWER_WIDGET_DESKTOP: usize = 3689;
 const CMD_POWER_WIDGET_LOCK: usize = 3690;
 const CMD_POWER_WIDGET_HIDE: usize = 3691;
+const CMD_RADIO_BROWSE: usize = 3692;
 const CMD_RADIO_STATION_BASE: usize = 100_000;
 /// Widgets on the panel: the section header's list once, then the gallery.
 const CMD_WIDGET_ADD: usize = 81;
@@ -818,6 +820,7 @@ struct Dock {
     system_retry_at: Instant,
     extra_hosts: [Option<std::process::Child>; 7],
     extra_retry_at: [Instant; 7],
+    radio_browser_pending: bool,
     /// The y the panel's bottom edge sits on. The monitor's bottom edge, unless Windows'
     /// own taskbar is on screen: then it is the top of that taskbar, so the panel goes
     /// above it instead of underneath.
@@ -2797,6 +2800,7 @@ impl Dock {
             CMD_RADIO_TOGGLE => self.hub.radio_toggle(),
             CMD_RADIO_NEXT => self.hub.radio.next(true),
             CMD_RADIO_LOAD => self.hub.radio_load(),
+            CMD_RADIO_BROWSE => self.open_radio_browser(),
             CMD_RADIO_CHOOSE => self.hub.radio_choose(),
             CMD_RADIO_DEFAULT | CMD_RADIO_SAVED => {
                 let source = if cmd == CMD_RADIO_DEFAULT { crate::radio_store::Source::Default } else { crate::radio_store::Source::Custom };
@@ -6264,6 +6268,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             with_dock(|d| d.save_and_apply(|c| c.desktop_power_pos = Some([x, y])));
             return LRESULT(0);
         }
+        WM_APP_RADIO_BROWSER_SELECT => {
+            with_dock(|d| {
+                let index=wp.0;
+                if !d.hub.radio.loading && d.hub.radio.stations.get(index).is_some_and(|s| crate::radio_browser::fingerprint(&s.url) == lp.0 as u64) {
+                    d.hub.radio.select(index);
+                }
+            });
+            return LRESULT(0);
+        }
         WM_APP_RADIO_REQUEST => {
             let child = HWND(wp.0 as *mut _);
             with_dock(|d| d.desktop_radio_request(child, lp.0));
@@ -6948,7 +6961,7 @@ impl Dock {
             crate::desktop_radio::PREVIOUS => self.hub.radio.next(false),
             crate::desktop_radio::TOGGLE => self.hub.radio_toggle(),
             crate::desktop_radio::NEXT => self.hub.radio.next(true),
-            crate::desktop_radio::STATIONS => { self.extra_menu(5); return; },
+            crate::desktop_radio::STATIONS => { self.open_radio_browser(); return; },
             _ => return,
         }
         let radio = &self.hub.radio;
@@ -6956,6 +6969,15 @@ impl Dock {
         let caption = crate::strings::tr(radio.caption());
         let playing = radio.loading || matches!(radio.state(), crate::radio_player::State::Playing | crate::radio_player::State::Opening);
         crate::desktop_radio::send_view(child, self.hwnd, &crate::desktop_radio::View { name, caption, playing });
+    }
+
+    fn open_radio_browser(&mut self) {
+        if self.hub.radio.stations.is_empty() {
+            self.radio_browser_pending = true;
+            self.hub.radio_load();
+            return;
+        }
+        crate::radio_browser::open(self.hwnd, self.hub.radio.stations.clone(), crate::strings::russian());
     }
 
     fn extra_menu(&mut self, index: usize) {
@@ -6977,19 +6999,7 @@ impl Dock {
                 items.push(MenuItem::item(if english { "Play / Pause" } else { "Воспроизвести / пауза" }, CMD_RADIO_TOGGLE));
                 items.push(MenuItem::item(if english { "Next station" } else { "Следующая станция" }, CMD_RADIO_NEXT));
                 let radio = &self.hub.radio;
-                if radio.loading {
-                    items.push(MenuItem::header(if english { "Loading…" } else { "Загрузка…" }));
-                } else if radio.stations.is_empty() {
-                    items.push(MenuItem::item(if english { "Load station list" } else { "Загрузить список станций" }, CMD_RADIO_LOAD));
-                } else {
-                    let pages: Vec<MenuItem> = radio.stations.chunks(50).enumerate().map(|(page, stations)| {
-                        let start = page * 50;
-                        let entries = stations.iter().enumerate().map(|(i, station)|
-                            MenuItem::item(&station.name, CMD_RADIO_STATION_BASE + start + i).checked(start + i == radio.index)).collect();
-                        MenuItem::submenu(format!("{}–{}", start + 1, start + stations.len()), entries)
-                    }).collect();
-                    items.push(MenuItem::submenu(if english { "Stations" } else { "Станции" }, pages));
-                }
+                items.push(MenuItem::item(if english { "Browse stations…" } else { "Список станций…" }, CMD_RADIO_BROWSE));
                 if !radio.loading {
                     items.push(MenuItem::item(if english { "Import M3U playlist…" } else { "Выбрать M3U-плейлист…" }, CMD_RADIO_CHOOSE));
                     let selected = crate::radio_store::source(&crate::config::dir()).ok();
@@ -7285,6 +7295,7 @@ pub fn run(opts: Options, started: Instant) -> Result<()> {
             system_host: None,
             system_retry_at: Instant::now(),
             extra_hosts: [None, None, None, None, None, None, None],
+            radio_browser_pending: false,
             extra_retry_at: [Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now()],
             floor_y: 0,
             panel_top: false,
