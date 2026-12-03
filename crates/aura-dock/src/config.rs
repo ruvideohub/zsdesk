@@ -286,6 +286,8 @@ pub struct Config {
     pub desktop_power: bool,
     pub desktop_power_pos: Option<[i32; 2]>,
     pub desktop_power_locked: bool,
+    /// Reserved per-widget sizes in logical pixels. Missing entries preserve old layouts.
+    pub desktop_widget_sizes: std::collections::BTreeMap<String, [f32; 2]>,
 
     /// The control centre button was put on the panel once. After that it's the user's
     /// call: drop it from the widget menu and it stays dropped.
@@ -387,6 +389,7 @@ impl Default for Config {
             desktop_power: false,
             desktop_power_pos: None,
             desktop_power_locked: false,
+            desktop_widget_sizes: Default::default(),
             cc_pin_added: false,
             tray_order: Vec::new(),
             tray_hidden: Vec::new(),
@@ -647,6 +650,18 @@ mod tests {
         assert_eq!(restored.desktop_weather_pos, Some([-100, 250]));
         assert_eq!(restored.weather_city, "Berlin");
         assert_eq!((restored.weather_lat, restored.weather_lon), (52.5, 13.4));
+    }
+
+    #[test]
+    fn desktop_widget_size_data_round_trips_without_disturbing_old_profiles() {
+        let mut cfg: Config = serde_json::from_str(r#"{"clock_pos":[70,100],"clock_scale":1.2,"desktop_radio":true,"desktop_notes":true}"#).unwrap();
+        assert!(cfg.desktop_widget_sizes.is_empty());
+        cfg.desktop_widget_sizes.insert("clock".into(), [280.0, 150.0]);
+        let restored: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(restored.desktop_widget_sizes.get("clock"), Some(&[280.0, 150.0]));
+        assert_eq!(restored.clock_pos, Some([70, 100]));
+        assert_eq!(restored.clock_scale, 1.2);
+        assert!(restored.desktop_radio && restored.desktop_notes);
     }
 
     #[test]
