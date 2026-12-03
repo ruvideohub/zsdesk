@@ -2,7 +2,7 @@
 //! Selection is posted back with a URL fingerprint so stale lists cannot choose
 //! a different station after a playlist import/reload.
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool,Ordering};
+use std::sync::atomic::{AtomicBool,AtomicIsize,Ordering};
 use windows::core::{w,PCWSTR};
 use windows::Win32::Foundation::{HWND,LPARAM,LRESULT,WPARAM};
 use windows::Win32::Graphics::Gdi::{GetStockObject,DEFAULT_GUI_FONT,HBRUSH,COLOR_WINDOW};
@@ -12,9 +12,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::radio_playlist::Station;
 
 static OPEN: AtomicBool = AtomicBool::new(false);
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
 const CLASS: PCWSTR = w!("AuraDock.RadioBrowser");
 const FILTER: u32 = WM_APP + 210;
 const PICK: u32 = WM_APP + 211;
+const STALE: u32 = WM_APP + 212;
 const SEARCH: usize = 101;
 const CATEGORY: usize = 102;
 const LIST: usize = 103;
@@ -75,12 +77,19 @@ unsafe extern "system" fn proc(hwnd: HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT 
             }
             LRESULT(0)
         }
+        STALE => {
+            let russian=state(hwnd).is_some_and(|s|s.russian);
+            let text=wide(if russian {"Список станций изменился. Закройте окно и откройте его заново."} else {"The station list has changed. Close this window and open it again."});
+            unsafe { let _=MessageBoxW(Some(hwnd),PCWSTR(text.as_ptr()),w!("AuraDock"),MB_OK|MB_ICONINFORMATION); }
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == 1 => {
             if state(hwnd).is_some_and(|s| !unsafe { IsWindow(Some(s.owner)) }.as_bool()) { unsafe { let _=DestroyWindow(hwnd); } }
             LRESULT(0)
         }
         WM_CLOSE => { unsafe { let _=DestroyWindow(hwnd); } LRESULT(0) }
         WM_DESTROY => {
+            WINDOW.store(0,Ordering::Release);
             let ptr=unsafe { GetWindowLongPtrW(hwnd,GWLP_USERDATA) } as *mut State;
             unsafe { SetWindowLongPtrW(hwnd,GWLP_USERDATA,0); if !ptr.is_null() {drop(Box::from_raw(ptr));} PostQuitMessage(0); }
             LRESULT(0)
@@ -91,9 +100,17 @@ unsafe extern "system" fn proc(hwnd: HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT 
 struct OpenGuard;
 impl Drop for OpenGuard { fn drop(&mut self) { OPEN.store(false,Ordering::Release); } }
 pub fn open(owner: HWND, stations: Vec<Station>, russian: bool) {
-    if OPEN.swap(true,Ordering::AcqRel) { return; }
+    if OPEN.swap(true,Ordering::AcqRel) {
+        let h=WINDOW.load(Ordering::Acquire);
+        if h!=0 { unsafe { let hwnd=HWND(h as *mut _); if IsIconic(hwnd).as_bool() { let _=ShowWindow(hwnd,SW_RESTORE); } let _=SetForegroundWindow(hwnd); } }
+        return;
+    }
     let owner=owner.0 as usize;
     if std::thread::Builder::new().name("radio-browser".into()).spawn(move || { let _guard=OpenGuard; run(HWND(owner as *mut _),stations,russian); }).is_err() { OPEN.store(false,Ordering::Release); }
+}
+pub fn notify_stale() {
+    let h=WINDOW.load(Ordering::Acquire);
+    if h!=0 { unsafe { let _=PostMessageW(Some(HWND(h as *mut _)),STALE,WPARAM(0),LPARAM(0)); } }
 }
 fn run(owner: HWND, stations: Vec<Station>, russian: bool) {
     unsafe {
@@ -102,6 +119,7 @@ fn run(owner: HWND, stations: Vec<Station>, russian: bool) {
         let _=RegisterClassW(&class);
         let title=wide(if russian {"Радиостанции"} else {"Radio stations"});
         let Ok(hwnd)=CreateWindowExW(WS_EX_CONTROLPARENT,CLASS,PCWSTR(title.as_ptr()),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,570,600,Some(owner),None,Some(instance.into()),None) else {return};
+        WINDOW.store(hwnd.0 as isize,Ordering::Release);
         let create=|class:PCWSTR, text:&str, style:WINDOW_STYLE, id:usize| -> Option<HWND> {
             let label=wide(text);
             let h=CreateWindowExW(WINDOW_EX_STYLE(0),class,PCWSTR(label.as_ptr()),WS_CHILD|WS_VISIBLE|style,0,0,100,25,Some(hwnd),Some(HMENU(id as *mut _)),Some(instance.into()),None).ok()?;
@@ -113,7 +131,7 @@ fn run(owner: HWND, stations: Vec<Station>, russian: bool) {
         let Some(category)=create(w!("COMBOBOX"),"",WS_TABSTOP|WINDOW_STYLE(CBS_DROPDOWNLIST as u32)|WS_VSCROLL,CATEGORY) else {let _=DestroyWindow(hwnd);return};
         let Some(list)=create(w!("LISTBOX"),"",WS_TABSTOP|WS_BORDER|WS_VSCROLL|WINDOW_STYLE((LBS_NOTIFY|LBS_NOINTEGRALHEIGHT) as u32),LIST) else {let _=DestroyWindow(hwnd);return};
         let Some(button)=create(w!("BUTTON"),if russian {"Слушать"} else {"Play"},WS_TABSTOP|WINDOW_STYLE(BS_PUSHBUTTON as u32),PLAY) else {let _=DestroyWindow(hwnd);return};
-        let mut groups:Vec<String>=stations.iter().filter_map(|s|s.group.clone()).collect(); groups.sort_by_key(|s|s.to_lowercase()); groups.dedup();
+        let mut groups:Vec<String>=stations.iter().filter_map(|s|s.group.clone()).collect(); groups.sort_by(|a,b|a.to_lowercase().cmp(&b.to_lowercase()).then_with(||a.cmp(b))); groups.dedup();
         add(category,CB_ADDSTRING,if russian {"Все категории"} else {"All categories"});
         let mut categories=vec![None];
         for group in groups {add(category,CB_ADDSTRING,&group);categories.push(Some(group));}

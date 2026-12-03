@@ -273,7 +273,7 @@ const CMD_POWER_WIDGET_HIDE: usize = 3691;
 const CMD_AUDIO_SETTINGS: usize = 3692;
 const CMD_AUDIO_DEVICE_BASE: usize = 200_000;
 const CMD_AUDIO_DEVICE_LIMIT: usize = 512;
-const CMD_RADIO_BROWSE: usize = 3692;
+const CMD_RADIO_BROWSE: usize = 3693;
 const CMD_RADIO_STATION_BASE: usize = 100_000;
 /// Widgets on the panel: the section header's list once, then the gallery.
 const CMD_WIDGET_ADD: usize = 81;
@@ -6291,6 +6291,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let index=wp.0;
                 if !d.hub.radio.loading && d.hub.radio.stations.get(index).is_some_and(|s| crate::radio_browser::fingerprint(&s.url) == lp.0 as u64) {
                     d.hub.radio.select(index);
+                } else {
+                    crate::radio_browser::notify_stale();
                 }
             });
             return LRESULT(0);

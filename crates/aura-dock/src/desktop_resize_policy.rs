@@ -33,6 +33,43 @@ pub fn resized(mut rect: Rect, screen: Rect, e: Edges, dx: i32, dy: i32, min: (i
     rect
 }
 
+/// Resize the card proportionally so content fills its background without
+/// stretching text. On a single edge, the perpendicular centre stays fixed;
+/// (unless it needs to move inside the display); on a corner, the opposite corner
+/// stays fixed. Legacy sizes are untouched
+/// until the user starts a new resize. Invalid/off-screen anchors fall back to
+/// the old bounded geometry instead of moving a card to another monitor.
+pub fn resized_proportional(initial: Rect, screen: Rect, e: Edges, dx: i32, dy: i32,
+                            min: (i32,i32), max: (i32,i32), base: (f32,f32)) -> Rect {
+    let fallback = || resized(initial,screen,e,dx,dy,min,max);
+    if !e.any() || !base.0.is_finite() || !base.1.is_finite() || base.0 <= 0.0 || base.1 <= 0.0 { return fallback(); }
+    let cx = (initial.left as f64 + initial.right as f64) / 2.0;
+    let cy = (initial.top as f64 + initial.bottom as f64) / 2.0;
+    let anchor_x = if e.left { initial.right as f64 } else if e.right { initial.left as f64 } else { cx };
+    let anchor_y = if e.top { initial.bottom as f64 } else if e.bottom { initial.top as f64 } else { cy };
+    if anchor_x < screen.left as f64 || anchor_x > screen.right as f64 || anchor_y < screen.top as f64 || anchor_y > screen.bottom as f64 { return fallback(); }
+    let bw = base.0 as f64; let bh = base.1 as f64;
+    let delta_w = if e.left { -(dx as f64) } else if e.right { dx as f64 } else { 0.0 };
+    let delta_h = if e.top { -(dy as f64) } else if e.bottom { dy as f64 } else { 0.0 };
+    let horizontal = e.left || e.right;
+    let vertical = e.top || e.bottom;
+    let wanted = if horizontal && (!vertical || (delta_w / bw).abs() >= (delta_h / bh).abs()) {
+        ((initial.right as f64 - initial.left as f64) + delta_w) / bw
+    } else {
+        ((initial.bottom as f64 - initial.top as f64) + delta_h) / bh
+    };
+    let available_w = if e.left { anchor_x - screen.left as f64 } else if e.right { screen.right as f64 - anchor_x } else { (screen.right as f64 - screen.left as f64).max(0.0) };
+    let available_h = if e.top { anchor_y - screen.top as f64 } else if e.bottom { screen.bottom as f64 - anchor_y } else { (screen.bottom as f64 - screen.top as f64).max(0.0) };
+    let upper = (available_w / bw).min(available_h / bh).min(max.0 as f64 / bw).min(max.1 as f64 / bh);
+    if upper <= 0.0 { return fallback(); }
+    let lower = (min.0 as f64 / bw).max(min.1 as f64 / bh).min(upper);
+    let k = wanted.clamp(lower, upper);
+    let width = (bw*k).round() as i32; let height = (bh*k).round() as i32;
+    let left = if e.left { initial.right-width } else if e.right { initial.left } else { (((2.0*cx-width as f64)/2.0).round() as i32).clamp(screen.left, screen.right-width) };
+    let top = if e.top { initial.bottom-height } else if e.bottom { initial.top } else { (((2.0*cy-height as f64)/2.0).round() as i32).clamp(screen.top, screen.bottom-height) };
+    Rect { left, top, right:left+width, bottom:top+height }
+}
+
 /// Uniformly scale and centre the existing content: no stretched text or hitboxes.
 pub fn fit(w: f32, h: f32, base_w: f32, base_h: f32, max_scale: f32) -> (f32,f32,f32) {
     let k = (w / base_w).min(h / base_h).min(max_scale).max(0.01);
@@ -81,6 +118,40 @@ pub fn fit(w: f32, h: f32, base_w: f32, base_h: f32, max_scale: f32) -> (f32,f32
             assert!(r.left >= tiny.left && r.right <= tiny.right && r.left <= r.right);
             assert!(r.top >= tiny.top && r.bottom <= tiny.bottom && r.top <= r.bottom);
         }
+    }
+    #[test] fn proportional_resize_fills_card_and_preserves_anchors() {
+        for e in [Edges{left:true,..Default::default()},Edges{right:true,..Default::default()},Edges{top:true,..Default::default()},Edges{bottom:true,..Default::default()},Edges{left:true,top:true,..Default::default()},Edges{right:true,bottom:true,..Default::default()},Edges{left:true,bottom:true,..Default::default()},Edges{right:true,top:true,..Default::default()}] {
+            for delta in [-400,-20,0,40,400] {
+                let r=resized_proportional(R,SCREEN,e,delta,delta,(201,126),(800,600),(268.0,168.0));
+                assert!(r.left>=SCREEN.left && r.right<=SCREEN.right && r.top>=SCREEN.top && r.bottom<=SCREEN.bottom, "{e:?} {r:?}");
+                let w=r.right-r.left; let h=r.bottom-r.top;
+                assert!((w as f32/268.0-h as f32/168.0).abs()<0.008, "{e:?} {r:?}");
+                if e.left {assert_eq!(r.right,R.right);} if e.right {assert_eq!(r.left,R.left);}
+                if e.top {assert_eq!(r.bottom,R.bottom);} if e.bottom {assert_eq!(r.top,R.top);}
+                let (k,x,y)=fit(w as f32,h as f32,268.0,168.0,10.0);
+                assert!(x<1.0 && y<1.0 && k>0.0);
+            }
+        }
+    }
+    #[test] fn proportional_single_edge_keeps_perpendicular_centre() {
+        let e=Edges{right:true,..Default::default()};
+        let r=resized_proportional(R,SCREEN,e,120,0,(201,126),(800,600),(268.0,168.0));
+        assert!(((r.top+r.bottom)-(R.top+R.bottom)).abs()<=1);
+        assert_eq!(r.left,R.left);
+    }
+    #[test] fn single_edge_can_expand_when_card_touches_monitor_edge() {
+        let screen=Rect{left:0,top:0,right:1200,bottom:800};
+        let at_top=Rect{left:100,top:0,right:368,bottom:168};
+        let r=resized_proportional(at_top,screen,Edges{right:true,..Default::default()},150,0,(201,126),(800,600),(268.0,168.0));
+        assert_eq!(r.left,at_top.left); assert_eq!(r.top,0); assert!(r.right>at_top.right && r.bottom>at_top.bottom);
+    }
+    #[test] fn proportional_resize_handles_tiny_and_legacy_offscreen_geometry() {
+        let tiny=Rect{left:0,top:0,right:100,bottom:70};
+        let r=resized_proportional(tiny,tiny,Edges{right:true,bottom:true,..Default::default()},100,100,(201,126),(800,600),(268.0,168.0));
+        assert!(r.left>=0 && r.top>=0 && r.right<=100 && r.bottom<=70);
+        let off=Rect{left:1100,top:100,right:1368,bottom:268};
+        let e=Edges{right:true,..Default::default()};
+        assert_eq!(resized_proportional(off,SCREEN,e,1,0,(201,126),(800,600),(268.0,168.0)),resized(off,SCREEN,e,1,0,(201,126),(800,600)));
     }
     #[test] fn content_and_pointer_mapping_are_uniform_and_centred() {
         let (k,x,y)=fit(500.0,200.0,268.0,168.0,1.5);
