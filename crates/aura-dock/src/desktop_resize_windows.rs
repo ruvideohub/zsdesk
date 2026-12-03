@@ -51,7 +51,10 @@ pub fn handle(hwnd: HWND, msg: u32, locked: bool, monitor: RECT, dpi: f32, dock:
         WM_CANCELMODE | WM_CAPTURECHANGED if current.is_some() => {
             let g=current.unwrap(); GESTURE.with(|s| s.set(None));
             unsafe { let _=SetWindowPos(hwnd,None,g.initial.left,g.initial.top,g.initial.right-g.initial.left,g.initial.bottom-g.initial.top,SWP_NOACTIVATE|SWP_NOZORDER); }
-            if msg == WM_CANCELMODE { unsafe { let _=ReleaseCapture(); } } true
+            if msg == WM_CANCELMODE { unsafe { let _=ReleaseCapture(); } }
+            // WM_CAPTURECHANGED is often synchronous and bypasses the host loop.
+            unsafe { let _=PostMessageW(Some(hwnd),crate::dock::WM_APP_WIDGET_REPAINT,WPARAM(0),LPARAM(0)); }
+            true
         }
         _ => false,
     }

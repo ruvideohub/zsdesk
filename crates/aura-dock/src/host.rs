@@ -90,7 +90,7 @@ fn pump<C: Card>(dock: HWND, mut card: C, compositor: &Compositor, gfx: &Gfx, ma
             DispatchMessageW(&msg);
         }
         // Power-card unlock/lock feedback must not wait for the next one-second tick.
-        if msg.hwnd == window && (msg.message == WM_LBUTTONUP || msg.message == WM_TIMER || msg.message == WM_CANCELMODE || (msg.message == WM_MOUSEMOVE && crate::desktop_resize_windows::active(window))) { let _ = card.repaint(compositor, gfx); }
+        if msg.hwnd == window && (msg.message == WM_LBUTTONUP || msg.message == WM_TIMER || msg.message == WM_CANCELMODE || msg.message == crate::dock::WM_APP_WIDGET_REPAINT || (msg.message == WM_MOUSEMOVE && crate::desktop_resize_windows::active(window))) { let _ = card.repaint(compositor, gfx); }
     }
     Ok(())
 }

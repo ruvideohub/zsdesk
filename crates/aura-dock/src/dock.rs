@@ -118,6 +118,7 @@ pub const WM_APP_RADIO_REQUEST: u32 = WM_APP + 50;
 pub const WM_APP_POWER_MENU: u32 = WM_APP + 51;
 pub const WM_APP_POWER_MOVED: u32 = WM_APP + 52;
 pub const WM_APP_WIDGET_RESIZED: u32 = WM_APP + 53;
+pub const WM_APP_WIDGET_REPAINT: u32 = WM_APP + 54;
 /// Re-check whether the pointer is over the dock (after a drag that bypassed hover tracking).
 const WM_APP_RESYNC_HOVER: u32 = WM_APP + 5;
 /// The tray icons changed (see tray.rs).
