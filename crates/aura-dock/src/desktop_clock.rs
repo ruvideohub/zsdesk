@@ -382,10 +382,10 @@ impl DesktopClock {
         };
         let suffix_width = suffix_card.as_ref().map_or(0.0, |(_, width)| 2.0*k + width);
         let time_x = ((card_w - time_w - suffix_width) / 2.0).max(0.0);
-        time_card.SetOffset(v3(time_x, 31.0*k, 0.0))?;
+        time_card.SetOffset(v3(time_x.round(), (31.0*k).round(), 0.0))?;
         root.Children()?.InsertAtTop(&time_card)?;
         if let Some((visual, _)) = suffix_card {
-            visual.SetOffset(v3(time_x + time_w + 2.0*k, 54.0*k, 0.0))?;
+            visual.SetOffset(v3((time_x + time_w + 2.0*k).round(), (54.0*k).round(), 0.0))?;
             root.Children()?.InsertAtTop(&visual)?;
         }
         if self.state.prefs.date {

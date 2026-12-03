@@ -111,7 +111,7 @@ pub fn centered_text(
 ) -> Result<()> {
     let st = TextStyle { px, weight, color, ..Default::default() };
     let (visual, w, _) = fitted_visual(c, gfx, value, width, &st)?;
-    visual.SetOffset(v3(x + ((width - w) / 2.0).max(0.0), y, 0.0))?;
+    visual.SetOffset(v3((x + ((width - w) / 2.0).max(0.0)).round(), y.round(), 0.0))?;
     root.Children()?.InsertAtTop(&visual)?;
     Ok(())
 }
@@ -193,12 +193,12 @@ pub fn text(
         },
     )?;
     v.SetOffset(v3(
-        if right {
+        (if right {
             x + (max_w - width).max(0.0)
         } else {
             x
-        },
-        y,
+        }).round(),
+        y.round(),
         0.0,
     ))?;
     root.Children()?.InsertAtTop(&v)?;
@@ -242,7 +242,7 @@ pub fn fitted_text(
 ) -> Result<()> {
     let st = TextStyle { px, weight, color, display, ..Default::default() };
     let (visual, _, _) = fitted_visual(c, gfx, value, max_w, &st)?;
-    visual.SetOffset(v3(x, y, 0.0))?;
+    visual.SetOffset(v3(x.round(), y.round(), 0.0))?;
     root.Children()?.InsertAtTop(&visual)?;
     Ok(())
 }
@@ -257,7 +257,7 @@ pub fn fitted_text_right(
     let style = TextStyle { px, weight, color, ..Default::default() };
     let (visual, width, _) = fitted_visual(c, gfx, value, max_w, &style)?;
     let offset = crate::desktop_card_policy::right_text_offset(max_w, width);
-    visual.SetOffset(v3(x + offset, y, 0.0))?;
+    visual.SetOffset(v3((x + offset).round(), y.round(), 0.0))?;
     root.Children()?.InsertAtTop(&visual)?;
     Ok(())
 }

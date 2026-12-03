@@ -12,6 +12,8 @@ const MAX_NAME_CHARS: usize = 256;
 pub struct Station {
     pub name: String,
     pub url: String,
+    /// Explicit group-title metadata only; missing groups remain unclassified.
+    pub group: Option<String>,
 }
 
 // Deliberately omit URLs from Debug: station URLs often carry short-lived tokens.
@@ -19,6 +21,7 @@ impl std::fmt::Debug for Station {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Station")
             .field("name", &self.name)
+            .field("group", &self.group)
             .field("url", &"<redacted>")
             .finish()
     }
@@ -48,6 +51,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Station>, Error> {
     }
     let mut found_hls = false;
     let mut name: Option<String> = None;
+    let mut group: Option<String> = None;
     let mut seen = HashSet::new();
     let mut stations = Vec::new();
     for line in lines {
@@ -58,12 +62,14 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Station>, Error> {
         }
         if let Some(info) = line.strip_prefix("#EXTINF:") {
             name = extinf_title(info);
+            group = extinf_group(info);
             continue;
         }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let title = name.take();
+        let group = group.take();
         let Some(title) = title else {
             continue;
         };
@@ -76,6 +82,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Station>, Error> {
         stations.push(Station {
             name: title,
             url: line.to_owned(),
+            group,
         });
     }
     if found_hls {
@@ -90,21 +97,57 @@ pub fn parse_user(bytes: &[u8]) -> Result<Vec<Station>, Error> {
     if bytes.len() > MAX_PLAYLIST_BYTES { return Err(Error::TooLarge); }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?.trim_start_matches('\u{feff}');
     let mut name: Option<String> = None;
+    let mut group: Option<String> = None;
     let mut seen = HashSet::new();
     let mut stations = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.starts_with("#EXT-X-") { return Err(Error::NotStationPlaylist); }
-        if let Some(info) = line.strip_prefix("#EXTINF:") { name = extinf_title(info); continue; }
+        if let Some(info) = line.strip_prefix("#EXTINF:") { name = extinf_title(info); group = extinf_group(info); continue; }
         if line.is_empty() || line.starts_with('#') { continue; }
         let title = name.take();
+        let group = group.take();
         if !is_web_url(line) || !seen.insert(line.to_owned()) { continue; }
         if stations.len() == MAX_STATIONS { return Err(Error::TooManyStations); }
         let host = line.split_once("://").map(|(_, s)| s.split(['/', '?', '#']).next().unwrap_or("Station")).unwrap_or("Station");
-        stations.push(Station { name: title.unwrap_or_else(|| host.chars().take(MAX_NAME_CHARS).collect()), url: line.to_owned() });
+        stations.push(Station { name: title.unwrap_or_else(|| host.chars().take(MAX_NAME_CHARS).collect()), url: line.to_owned(), group });
     }
     if stations.is_empty() { return Err(Error::NotStationPlaylist); }
     Ok(stations)
+}
+
+/// Read a quoted group-title before the title separator. Do not infer genres.
+fn extinf_group(info: &str) -> Option<String> {
+    // Walk whitespace-delimited tokens, but never interpret quoted contents as attributes.
+    let mut i = 0;
+    let bytes = info.as_bytes();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
+        if i == bytes.len() || bytes[i] == b',' { break; }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b',' { i += 1; }
+        let key = &info[start..i];
+        if i == bytes.len() || bytes[i] == b',' { break; }
+        if bytes[i] != b'=' { continue; }
+        i += 1;
+        let value_start;
+        let value_end;
+        if i < bytes.len() && bytes[i] == b'"' {
+            i += 1; value_start = i;
+            while i < bytes.len() && bytes[i] != b'"' { i += 1; }
+            if i == bytes.len() { return None; }
+            value_end = i; i += 1;
+        } else {
+            value_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b',' { i += 1; }
+            value_end = i;
+        }
+        if key.eq_ignore_ascii_case("group-title") {
+            let clean: String = info[value_start..value_end].trim().chars().filter(|c| !c.is_control()).take(128).collect();
+            return (!clean.is_empty()).then_some(clean);
+        }
+    }
+    None
 }
 
 /// The title follows the first comma outside quoted attributes.
@@ -158,9 +201,19 @@ mod tests {
         let s = parse(text.as_bytes()).unwrap();
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].name, "Радио Ваня");
+        assert_eq!(s[0].group.as_deref(), Some("One, Two"));
+        assert_eq!(s[1].group, None);
         assert_eq!(s[0].url, "https://example.test/live?token=a");
         assert_eq!(s[1].url, "http://example.test/other");
         assert!(!format!("{:?}", s[0]).contains("token=a"));
+    }
+    #[test]
+    fn group_metadata_is_bounded_and_does_not_leak_to_another_station() {
+        let text = b"#EXTM3U\n#EXTINF:-1 group-title=\"Jazz, Blues\",One\nhttps://x/one\n#EXTINF:-1 group-title=\"Other\",Bad\nfile:///wrong\n#EXTINF:-1,Two\nhttps://x/two\n";
+        let s = parse_user(text).unwrap();
+        assert_eq!(s[0].group.as_deref(), Some("Jazz, Blues"));
+        assert_eq!(s[1].group, None);
+        assert_eq!(extinf_group("-1 tvg-name=\"hello group-title=oops\",Name"), None);
     }
     #[test]
     fn rejects_hls_and_untrusted_schemes_or_credentials() {
