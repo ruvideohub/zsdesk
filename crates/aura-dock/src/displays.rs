@@ -55,8 +55,20 @@ impl Helpers {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let count = all().len();
-        // Drop helpers that exited or whose display is gone.
-        self.children.retain_mut(|(i, c)| *i < count && matches!(c.try_wait(), Ok(None)));
+        // A dropped Child does not terminate its process. Retire helpers whose
+        // display disappeared before forgetting their handles.
+        self.children.retain_mut(|(i, c)| {
+            if *i >= count {
+                return match c.try_wait() {
+                    Ok(Some(_)) => false,
+                    Ok(None) if c.kill().is_ok() => { let _ = c.wait(); false },
+                    // Keep the handle and retry on the next sync rather than
+                    // forgetting a process that could still own a dock window.
+                    _ => true,
+                };
+            }
+            !matches!(c.try_wait(), Ok(Some(_)))
+        });
         if !wanted {
             self.stop();
             return;
@@ -80,9 +92,13 @@ impl Helpers {
     }
 
     pub fn stop(&mut self) {
-        for (_, mut c) in self.children.drain(..) {
-            let _ = c.kill();
-        }
+        // Keep failed terminations so a later sync can retry instead of losing
+        // track of a helper while the main dock is still running.
+        self.children.retain_mut(|(_, c)| match c.try_wait() {
+            Ok(Some(_)) => false,
+            Ok(None) if c.kill().is_ok() => { let _ = c.wait(); false },
+            _ => true,
+        });
     }
 }
 

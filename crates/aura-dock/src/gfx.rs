@@ -109,6 +109,25 @@ impl Gfx {
         Ok(surface)
     }
 
+    /// Shape only app icons, not tray icons. The cached surface contains an
+    /// opaque backing and an antialiased mask; the original WIC source is untouched.
+    pub fn app_icon_surface(&self, src: &IWICBitmapSource, px: f32) -> Result<CompositionDrawingSurface> {
+        let shape=aura_core::icon_shape::current();
+        if shape==aura_core::icon_shape::IconShape::Original {return self.icon_surface(src,px);}
+        let (mut w,mut h)=(0u32,0u32);unsafe{src.GetSize(&mut w,&mut h)?;}
+        if w==0||h==0||w>2048||h>2048 {return self.icon_surface(src,px);}
+        let mut pixels=vec![0u8;w as usize*h as usize*4];
+        if unsafe{src.CopyPixels(std::ptr::null(),w*4,&mut pixels)}.is_err(){return self.icon_surface(src,px);}
+        let bg=if crate::desktop_environment::read(true).high_contrast {
+            use windows::Win32::Graphics::Gdi::{GetSysColor,COLOR_WINDOW};
+            let c=unsafe{GetSysColor(COLOR_WINDOW)};[(c>>16) as u8,(c>>8) as u8,c as u8]
+        }else if crate::ui::theme::light(){[250,248,246]}else{[56,56,48]};
+        let size=px.ceil().clamp(64.0,192.0) as u32;
+        let Some(masked)=aura_core::icon_shape::adaptive_bgra(w,h,&pixels,shape,bg,size) else{return self.icon_surface(src,px)};
+        let bitmap=unsafe{self.wic.CreateBitmapFromMemory(size,size,&GUID_WICPixelFormat32bppPBGRA,size*4,&masked)?};
+        self.icon_surface(&bitmap.cast()?,px)
+    }
+
     /// Superellipse ("squircle") outline, the same tile shape as the prototype.
     fn squircle(&self, x: f32, y: f32, size: f32) -> Result<ID2D1PathGeometry1> {
         unsafe {

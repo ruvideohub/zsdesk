@@ -173,7 +173,7 @@ const MAX_COLD_ICONS: usize = 128;
 const MAX_COLD_ICON_BYTES: u64 = 8 * 1024 * 1024;
 type IconKey = (String, i32);
 struct IconSlot {
-    wic: Option<IWICBitmapSource>, bitmap: Option<(u64, ID2D1Bitmap)>, request: Option<u64>,
+    wic: Option<IWICBitmapSource>, bitmap: Option<(u64, aura_core::icon_shape::IconShape, [u8;3], ID2D1Bitmap)>, request: Option<u64>,
     complete:bool,
     signature: (Option<u64>, Option<u64>), last_used: u64, source_bytes: u64, retry_after: Option<Instant>,
 }
@@ -181,7 +181,10 @@ impl IconSlot {
     fn new(signature: (Option<u64>, Option<u64>), tick: u64) -> Self {
         Self { wic: None, bitmap: None, request: None, complete:false, signature, last_used: tick, source_bytes: 0, retry_after: None }
     }
-    fn pixel_bytes(&self) -> u64 { self.source_bytes.saturating_mul(if self.bitmap.is_some() { 2 } else { 1 }) }
+    fn pixel_bytes(&self) -> u64 {
+        let rendered=self.bitmap.as_ref().map(|(_,_,_,b)| {let s=unsafe{b.GetPixelSize()};u64::from(s.width)*u64::from(s.height)*4}).unwrap_or(0);
+        self.source_bytes.saturating_add(rendered)
+    }
 }
 
 /// Visible images form the required working set. Only the reusable cold cache
@@ -1355,6 +1358,11 @@ impl DesktopHost {
         palette = palette.with_surface_tint(mode, fence.accent.rgb());
         let show_counts = self.config.settings.show_counts;
         let generation = self.gfx.generation();
+        let shape=aura_core::icon_shape::current();
+        let bg=if aura_windows::theme::high_contrast(){
+            let c=unsafe{windows::Win32::Graphics::Gdi::GetSysColor(windows::Win32::Graphics::Gdi::COLOR_WINDOW)};
+            [(c>>16) as u8,(c>>8) as u8,c as u8]
+        } else if self.fence_dark(){[56,56,48]}else{[250,248,246]};
         self.icon_clock = self.icon_clock.wrapping_add(1);
         let tick = self.icon_clock;
         let (gfx, icons, loader, next_request) = (&self.gfx, &mut self.icons, &self.loader, &mut self.next_icon_request);
@@ -1370,10 +1378,10 @@ impl DesktopHost {
                 *next_request = next_request.wrapping_add(1).max(1);
                 if loader.request(IconRequest { key: entry.key.clone(), pidl: entry.pidl.clone(), size: px as u32, thumbnail, token }) { slot.request = Some(token); }
             }
-            if slot.bitmap.as_ref().is_none_or(|(g, _)| *g != generation) {
-                slot.bitmap = slot.wic.as_ref().and_then(|w| gfx.upload(w)).map(|b| (generation, b));
+            if slot.bitmap.as_ref().is_none_or(|(g,s,c,_)| *g != generation || *s!=shape || *c!=bg) {
+                slot.bitmap = slot.wic.as_ref().and_then(|w| gfx.upload_adaptive(w,shape,bg)).map(|b| (generation,shape,bg,b));
             }
-            slot.bitmap.as_ref().map(|(_, b)| b.clone())
+            slot.bitmap.as_ref().map(|(_,_,_,b)| b.clone())
         });
         let shadow_base=fence.shadow_strength.unwrap_or(self.config.settings.shadow_strength);
         let shadow_strength=if win.ghost {(u16::from(shadow_base)*3/5) as u8} else {shadow_base};

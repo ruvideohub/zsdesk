@@ -633,18 +633,21 @@ impl FenceWin {
                     let size = icon_rect.w.min(icon_rect.h);
                     let x = icon_rect.x + (icon_rect.w-size)/2.0;
                     let y = icon_rect.y + (icon_rect.h-size)/2.0;
-                    let content_rect = if let Some(p) = aura_core::icon_shape::plate(aura_core::icon_shape::current(), x, y, size) {
-                        let plate = RectF::new(p.x, p.y, p.size, p.size);
-                        if high_contrast { cv.stroke_round(plate, p.radius, col(palette.border), sf(1.0).max(1.0)); }
-                        else { cv.round(plate, p.radius, col(palette.hover).with_alpha(opacity)); }
-                        RectF::new(p.icon_x, p.icon_y, p.icon_size, p.icon_size)
-                    } else { icon_rect };
+                    let shape=aura_core::icon_shape::current();
+                    let content_rect = if shape==aura_core::icon_shape::IconShape::Original {icon_rect} else {RectF::new(x,y,size,size)};
                     match bitmap {
                         Some(bitmap) => {
                             let (bw, bh) = bitmap_size(bitmap);
                             cv.image(bitmap, fit(content_rect, bw, bh), opacity);
                         }
-                        None => cv.glyph(if entry.is_container() { glyph::FOLDER } else { "\u{E8A5}" }, content_rect, content_rect.h * 0.7, col(palette.text_secondary).with_alpha(opacity)),
+                        None => {
+                            if let Some(p)=aura_core::icon_shape::plate(shape,x,y,size) {
+                                // Placeholder remains legible while the real icon loads.
+                                let bg=if high_contrast {col(palette.title)}else if ACRYLIC.with(|v|v.get().1){Color::rgba8(48,56,56,255)}else{Color::rgba8(246,248,250,255)};
+                                cv.round(content_rect,p.radius,Color{a:opacity,..bg});
+                            }
+                            cv.glyph(if entry.is_container() { glyph::FOLDER } else { "\u{E8A5}" }, content_rect, content_rect.h * 0.7, col(palette.text_secondary).with_alpha(opacity));
+                        },
                     }
                     if entry.is_link && fence.view == FenceView::Icons {
                         // Shortcut overlay arrow, like the desktop.

@@ -1269,7 +1269,7 @@ impl Dock {
                 let got = self.icons.get(&self.gfx.wic, &it.key).or_else(|| exe.and_then(|e| self.icons.get(&self.gfx.wic, &e)));
                 got.and_then(|(n, src)| {
                     self.names.insert(it.key.clone(), n);
-                    self.gfx.icon_surface(&src, px).ok()
+                    self.gfx.app_icon_surface(&src, px).ok()
                 })
             }
         };
@@ -1448,26 +1448,12 @@ impl Dock {
             } else if it.is_icon() {
                 slot.SetSize(v2(geo.b, geo.b))?;
                 slot.SetCenterPoint(v3(0.0, geo.pivot_y(), 0.0))?;
-                if let Some(p) = aura_core::icon_shape::plate(aura_core::icon_shape::current(), 0.0, 0.0, geo.b) {
-                    // Animate the plate and original icon together, retaining the existing slot/hitbox.
-                    let tile = c.CreateContainerVisual()?;
-                    tile.SetSize(v2(geo.b, geo.b))?;
-                    let plate = crate::ui::icon_plate(&c, p.size, p.radius)?;
-                    tile.Children()?.InsertAtTop(&plate)?;
-                    let icon = c.CreateSpriteVisual()?;
-                    icon.SetBrush(&self.brushes[&it.key])?;
-                    icon.SetSize(v2(p.icon_size, p.icon_size))?;
-                    icon.SetOffset(v3(p.icon_x, p.icon_y, 0.0))?;
-                    tile.Children()?.InsertAtTop(&icon)?;
-                    slot.Children()?.InsertAtTop(&tile)?;
-                    self.tiles.push(Some(tile.cast()?));
-                } else {
-                    let tile = c.CreateSpriteVisual()?;
-                    tile.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-                    tile.SetBrush(&self.brushes[&it.key])?;
-                    slot.Children()?.InsertAtTop(&tile)?;
-                    self.tiles.push(Some(tile.cast()?));
-                }
+                // The surface already contains the shaped pixels and opaque backing.
+                let tile = c.CreateSpriteVisual()?;
+                tile.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                tile.SetBrush(&self.brushes[&it.key])?;
+                slot.Children()?.InsertAtTop(&tile)?;
+                self.tiles.push(Some(tile.cast()?));
             } else {
                 let line = c.CreateSpriteVisual()?;
                 line.SetBrush(&c.CreateColorBrushWithColor(crate::ui::theme::ink(0.34))?)?;
@@ -2837,7 +2823,7 @@ impl Dock {
             cmd if (CMD_ICON_SHAPE_BASE..CMD_ICON_SHAPE_BASE+4).contains(&cmd) => {
                 let shape = [aura_core::icon_shape::IconShape::Original, aura_core::icon_shape::IconShape::Square, aura_core::icon_shape::IconShape::Rounded, aura_core::icon_shape::IconShape::Circle][cmd-CMD_ICON_SHAPE_BASE];
                 match aura_core::icon_shape_store::save(shape) {
-                    Ok(()) => { aura_core::icon_shape::set_current(shape); self.icon_shape_seen = shape; self.refresh(true); if self.launchpad.open { self.lp_render("all"); } },
+                    Ok(()) => { aura_core::icon_shape::set_current(shape); self.icon_shape_seen = shape; self.brushes.clear(); self.refresh(true); if self.launchpad.open { self.lp_render("all"); } },
                     Err(error) => {
                         let message = if crate::strings::russian() { format!("Не удалось сохранить форму значков: {error}") } else { format!("Could not save icon shape: {error}") };
                         let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
@@ -3780,7 +3766,7 @@ impl Dock {
                 .and_then(|app| app.icon_source.as_deref()).unwrap_or(id);
             match self.icons.get_cached(&self.gfx.wic, source) {
                 Some(src) => {
-                    if let Ok(surface) = self.gfx.icon_surface(&src, px) {
+                    if let Ok(surface) = self.gfx.app_icon_surface(&src, px) {
                         if let Ok(b) = self.compositor.CreateSurfaceBrushWithSurface(&surface) {
                             let _ = b.SetStretch(CompositionStretch::Fill);
                             self.brushes.insert(id.clone(), b);
@@ -6444,6 +6430,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         aura_core::icon_shape::set_current(shape);
                         if shape != d.icon_shape_seen {
                             d.icon_shape_seen = shape;
+                            d.brushes.clear();
                             d.refresh(true);
                             if d.launchpad.open { d.lp_render("all"); }
                         }

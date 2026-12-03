@@ -46,9 +46,9 @@ pub fn split_url(url: &str) -> Option<(String, u16, String)> {
 /// Performs an HTTPS request. `headers` are sent as-is ("Name", "value").
 /// Returns Err with a short reason for network failures (not for HTTP error statuses).
 pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Response, String> {
-    request_inner(method, url, headers, body, true)
+    request_inner(method, url, headers, body, true, 16 * 1024 * 1024)
 }
-fn request_inner(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, allow_redirects: bool) -> Result<Response, String> {
+fn request_inner(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, allow_redirects: bool, max_body: usize) -> Result<Response, String> {
     struct H(*mut core::ffi::c_void);
     impl Drop for H {
         fn drop(&mut self) {
@@ -104,12 +104,12 @@ fn request_inner(method: &str, url: &str, headers: &[(&str, &str)], body: Option
         let mut len = 4u32;
         let mut idx = 0u32;
         let _ = WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut _), &mut len, &mut idx);
-        let out = crate::http_body::read_bounded(|buf| {
+        let out = crate::http_body::read_bounded_with_limit(|buf| {
             let mut read = 0u32;
             WinHttpReadData(req.0, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut read)
                 .map_err(|_| std::io::Error::other("response read failed"))?;
             Ok(read as usize)
-        }).map_err(|error| error.to_string())?;
+        }, max_body).map_err(|error| error.to_string())?;
         Ok(Response { status: status as u16, body: out })
     }
 }
@@ -121,7 +121,12 @@ pub fn get(url: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
 
 /// GET a fixed service URL without following redirects to another host.
 pub fn get_no_redirect(url: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
-    request_inner("GET", url, headers, None, false)
+    request_inner("GET", url, headers, None, false, 16 * 1024 * 1024)
+}
+
+/// Fixed-host images can impose a tighter streaming limit than full downloads.
+pub fn get_no_redirect_limited(url: &str, max_body: usize) -> Result<Response, String> {
+    request_inner("GET", url, &[], None, false, max_body.min(16 * 1024 * 1024))
 }
 
 /// POST a JSON body (adds Content-Type).

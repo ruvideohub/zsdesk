@@ -165,6 +165,11 @@ const WM_COMMAND_REQUEST: u32 = protocol::Message::CommandRequest as u32;
 const WM_RENAME_REQUEST: u32 = protocol::Message::RenameRequest as u32;
 const WM_FOREGROUND: u32 = protocol::Message::Foreground as u32;
 const WM_REPAIR_LAYER: u32 = protocol::Message::RepairLayer as u32;
+// Only commands deserialized by WM_COPYDATA enter this queue. Posted messages
+// contain no pointers, so an external window message cannot make us free an
+// attacker-supplied address. The queue is confined to the host window thread.
+thread_local! { static PENDING_COMMANDS: RefCell<std::collections::VecDeque<DesktopCommand>> = const { RefCell::new(std::collections::VecDeque::new()) }; }
+const MAX_PENDING_COMMANDS: usize = 64;
 const TIMER_SHARED_THEME: usize = protocol::HostTimer::SharedTheme as usize;
 const TIMER_SHELL_RETRY: usize = protocol::HostTimer::ShellRetry as usize;
 const TIMER_RAISE: usize = protocol::HostTimer::Raise as usize;
@@ -319,7 +324,9 @@ fn forward(key: &[u16], command: &DesktopCommand) -> Result<()> {
             if unsafe { GetPropW(hwnd, PCWSTR(key.as_ptr())) }.0 as usize != 1 { continue; }
             let data = COPYDATASTRUCT { dwData: DESKTOP_MAGIC, cbData: bytes.len() as u32, lpData: bytes.as_ptr() as *mut _ };
             let mut result = 0;
-            unsafe { SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const COPYDATASTRUCT as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut result)) };
+            let sent = unsafe { SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const COPYDATASTRUCT as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut result)) };
+            anyhow::ensure!(sent.0 != 0 && result == 1, "Fences did not accept the command (it may be busy or closing)");
+            // This acknowledges queueing, not completion of the asynchronous action.
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(60));
@@ -488,13 +495,24 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let data = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
             if data.dwData != DESKTOP_MAGIC || data.cbData > 65536 || data.lpData.is_null() { return LRESULT(0); }
             let bytes = unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize) };
-            if let Ok(command) = serde_json::from_slice::<DesktopCommand>(bytes) {
-                let payload = Box::into_raw(Box::new(command));
-                if unsafe { PostMessageW(Some(hwnd), WM_COMMAND_REQUEST, WPARAM(0), LPARAM(payload as isize)) }.is_err() { unsafe { drop(Box::from_raw(payload)); } }
-            }
-            return LRESULT(1);
+            let Ok(command) = serde_json::from_slice::<DesktopCommand>(bytes) else { return LRESULT(0) };
+            let accepted = PENDING_COMMANDS.with(|queue| {
+                let Ok(mut queue) = queue.try_borrow_mut() else { return false };
+                if queue.len() >= MAX_PENDING_COMMANDS { return false; }
+                queue.push_back(command);
+                if unsafe { PostMessageW(Some(hwnd), WM_COMMAND_REQUEST, WPARAM(0), LPARAM(0)) }.is_err() {
+                    queue.pop_back();
+                    return false;
+                }
+                true
+            });
+            return LRESULT(accepted as isize);
         }
-        WM_COMMAND_REQUEST if lp.0 != 0 => { execute(*unsafe { Box::from_raw(lp.0 as *mut DesktopCommand) }); return LRESULT(0); }
+        WM_COMMAND_REQUEST => {
+            let command = PENDING_COMMANDS.with(|queue| queue.try_borrow_mut().ok().and_then(|mut queue| queue.pop_front()));
+            if let Some(command) = command { execute(command); }
+            return LRESULT(0);
+        }
         WM_RENAME_REQUEST if lp.0 != 0 => {
             let (fence, key, name) = *unsafe { Box::from_raw(lp.0 as *mut (u64, String, String)) };
             run_after(After::Rename { fence, key, name });

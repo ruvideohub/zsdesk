@@ -310,6 +310,20 @@ impl Gfx {
         bitmap.cast().ok()
     }
 
+    /// Upload an adaptive icon without changing its underlying Shell image.
+    /// The fallback is the original image when decoding or shaping fails.
+    pub fn upload_adaptive(&self, source: &IWICBitmapSource, shape: aura_core::icon_shape::IconShape, bg:[u8;3]) -> Option<ID2D1Bitmap> {
+        if shape==aura_core::icon_shape::IconShape::Original {return self.upload(source);}
+        let (w,h)=Self::wic_size(source);
+        if w==0||h==0||w>2048||h>2048 {return self.upload(source);}
+        let mut pixels=vec![0u8;w as usize*h as usize*4];
+        if unsafe{source.CopyPixels(std::ptr::null(),w*4,&mut pixels)}.is_err(){return self.upload(source);}
+        let size=w.max(h).clamp(64,192);
+        let Some(masked)=aura_core::icon_shape::adaptive_bgra(w,h,&pixels,shape,bg,size) else{return self.upload(source)};
+        let bitmap=unsafe{self.imaging_factory()?.CreateBitmapFromMemory(size,size,&GUID_WICPixelFormat32bppPBGRA,size*4,&masked)}.ok()?;
+        self.upload(&bitmap.cast().ok()?)
+    }
+
     /// Uploads a WIC bitmap to the current render target.
     pub fn upload(&self, source: &IWICBitmapSource) -> Option<ID2D1Bitmap> {
         let (target, _) = self.target().ok()?;

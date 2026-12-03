@@ -18,7 +18,7 @@ impl Wallpaper {
         format!("https://w.wallhaven.cc/full/{}/wallhaven-{}.{}", &self.id[..2], self.id, self.extension)
     }
     pub fn thumbnail_url(&self) -> String {
-        format!("https://th.wallhaven.cc/small/{}/{}.jpg", &self.id[..2], self.id)
+        format!("https://th.wallhaven.cc/lg/{}/{}.jpg", &self.id[..2], self.id)
     }
     pub fn source_url(&self) -> String { format!("https://wallhaven.cc/w/{}", self.id) }
 }
@@ -67,6 +67,15 @@ pub fn search(query: &str, category: Category, order: Order, page: u32) -> Resul
     if !response.ok() {return Err(format!("Wallhaven returned HTTP {}",response.status));}
     let json=response.json().ok_or("Unexpected response")?;
     parse_response(&json).map_err(str::to_owned)
+}
+
+/// Download only the validated, fixed-host gallery thumbnail, with a 2 MiB
+/// streaming cap and redirects disabled. No thumbnail is persisted to disk.
+pub fn thumbnail(item: &Wallpaper) -> Result<Vec<u8>, String> {
+    let response = crate::http::get_no_redirect_limited(&item.thumbnail_url(), 2 * 1024 * 1024)?;
+    if !response.ok() { return Err(format!("Thumbnail HTTP {}", response.status)); }
+    if !valid_image_signature(&response.body, "jpg") { return Err("Invalid thumbnail".into()); }
+    Ok(response.body)
 }
 
 fn valid_image_signature(bytes: &[u8], extension: &str) -> bool {
@@ -127,7 +136,7 @@ mod tests {
     #[test] fn only_validated_fields_make_canonical_links() {
         let w=parse_entry(&entry()).unwrap();
         assert_eq!(w.image_url(),"https://w.wallhaven.cc/full/94/wallhaven-94x38z.jpg");
-        assert_eq!(w.thumbnail_url(),"https://th.wallhaven.cc/small/94/94x38z.jpg");
+        assert_eq!(w.thumbnail_url(),"https://th.wallhaven.cc/lg/94/94x38z.jpg");
         assert_eq!(w.source_url(),"https://wallhaven.cc/w/94x38z");
     }
     #[test] fn rejects_nsfw_bad_ids_and_bad_dimensions() {
