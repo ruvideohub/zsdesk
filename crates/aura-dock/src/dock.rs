@@ -269,6 +269,9 @@ const CMD_RADIO_SAVED: usize = 3688;
 const CMD_POWER_WIDGET_DESKTOP: usize = 3689;
 const CMD_POWER_WIDGET_LOCK: usize = 3690;
 const CMD_POWER_WIDGET_HIDE: usize = 3691;
+const CMD_AUDIO_SETTINGS: usize = 3692;
+const CMD_AUDIO_DEVICE_BASE: usize = 200_000;
+const CMD_AUDIO_DEVICE_LIMIT: usize = 512;
 const CMD_RADIO_STATION_BASE: usize = 100_000;
 /// Widgets on the panel: the section header's list once, then the gallery.
 const CMD_WIDGET_ADD: usize = 81;
@@ -731,6 +734,8 @@ struct Dock {
     launchpad: Launchpad,
     /// The control centre: one glass drop-down above the panel, split into sections.
     control_center: crate::control_center::ControlCenter,
+    // Snapshot of the menu entries; service refreshes cannot change an open menu's ids.
+    audio_menu: Vec<(bool, String)>,
     services: Services,
     lp_apps: Vec<AppEntry>,
     control: ControlState,
@@ -2796,6 +2801,12 @@ impl Dock {
             CMD_RADIO_PREV => self.hub.radio.next(false),
             CMD_RADIO_TOGGLE => self.hub.radio_toggle(),
             CMD_RADIO_NEXT => self.hub.radio.next(true),
+            CMD_AUDIO_SETTINGS => { self.close_control_center(); crate::apps::launch("ms-settings:sound"); },
+            cmd if (CMD_AUDIO_DEVICE_BASE..CMD_AUDIO_DEVICE_BASE + CMD_AUDIO_DEVICE_LIMIT).contains(&cmd) => {
+                if let Some((input,id)) = self.audio_menu.get(cmd-CMD_AUDIO_DEVICE_BASE).cloned() {
+                    self.services.send(Req::SetAudioDevice { input, id });
+                }
+            }
             CMD_RADIO_LOAD => self.hub.radio_load(),
             CMD_RADIO_CHOOSE => self.hub.radio_choose(),
             CMD_RADIO_DEFAULT | CMD_RADIO_SAVED => {
@@ -4697,12 +4708,19 @@ impl Dock {
                         render = true;
                     }
                 }
-                Reply::Control(c) => {
+                Reply::Control(mut c) => {
+                    c.audio_switch_failed = self.control.audio_switch_failed;
                     let sample = self.opts.demo.as_deref() == Some("lp-wifi-sample");
                     self.control = c;
                     if sample {
                         self.control.wifi = Some(true);
                     }
+                    live = true;
+                }
+                Reply::AudioResult(ok) => {
+                    self.control.audio_switch_failed = !ok;
+                    self.hub.ask_mic();
+                    self.hub.ask_output();
                     live = true;
                 }
                 Reply::Wifi(_) if self.opts.demo.as_deref() == Some("lp-wifi-sample") => {}
@@ -7230,6 +7248,7 @@ pub fn run(opts: Options, started: Instant) -> Result<()> {
             menu_stack: None,
             launchpad,
             control_center,
+            audio_menu: Vec::new(),
             services: Services::start(hwnd),
             lp_apps: Vec::new(),
             control: ControlState::default(),

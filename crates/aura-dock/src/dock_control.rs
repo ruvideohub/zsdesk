@@ -129,6 +129,7 @@ impl Dock {
                 // Its height changed: show it again so the window grows upwards from the panel.
                 self.cc_reflow();
             }
+            CAct::AudioDevices(input) => self.cc_audio_menu(input),
             CAct::TrayPage(delta) => {
                 self.set_tray_hover(None, false);
                 self.control_center.change_tray_page(delta);
@@ -136,6 +137,29 @@ impl Dock {
             }
             CAct::Do(a) => self.widget_act(a, frac),
         }
+    }
+
+    /// Use a snapshot so an asynchronous refresh cannot redirect a click to a different endpoint.
+    fn cc_audio_menu(&mut self, input: bool) {
+        let devices = if input { &self.control.audio_inputs } else { &self.control.audio_outputs };
+        let devices: Vec<_> = devices.iter().take(CMD_AUDIO_DEVICE_LIMIT).cloned().collect();
+        self.audio_menu = devices.iter().map(|d| (input, d.id.clone())).collect();
+        let ru = crate::strings::russian();
+        let title = if input { if ru { "Микрофон по умолчанию" } else { "Default input" } } else if ru { "Устройство вывода" } else { "Default output" };
+        let mut items = vec![MenuItem::header(title)];
+        let entries: Vec<MenuItem> = devices.iter().enumerate().map(|(i,d)| {
+            let name = if d.name.is_empty() { if ru { "Аудиоустройство" } else { "Audio device" } } else { &d.name };
+            MenuItem::item(name, CMD_AUDIO_DEVICE_BASE+i).checked(d.is_default)
+        }).collect();
+        if entries.len() > 10 {
+            for (page, chunk) in entries.chunks(10).enumerate() {
+                items.push(MenuItem::submenu(format!("{}–{}", page*10+1, page*10+chunk.len()),chunk.to_vec()));
+            }
+        } else { items.extend(entries); }
+        if devices.is_empty() { items.push(MenuItem::header(if ru { "Устройства не найдены" } else { "No devices found" })); }
+        items.push(MenuItem::sep());
+        items.push(MenuItem::item(if ru { "Параметры звука Windows…" } else { "Windows sound settings…" }, CMD_AUDIO_SETTINGS));
+        self.open_menu_at_cursor(items);
     }
 
     /// The drop-down changed height (the network list): re-show it above the panel.

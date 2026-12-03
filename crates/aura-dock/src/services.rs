@@ -44,6 +44,7 @@ pub enum Req {
     SetMuted(bool),
     /// Set the microphone level (0..1); it also unmutes when raised above zero.
     SetMicVolume(f32),
+    SetAudioDevice { input: bool, id: String },
     SetWifi(bool),
     /// List visible Wi-Fi networks now, then again after a fresh scan.
     WifiList,
@@ -72,6 +73,10 @@ pub struct ControlState {
     pub muted: Option<bool>,
     /// Level of the default microphone, 0..1.
     pub mic_volume: Option<f32>,
+    pub audio_outputs: Vec<laminar_sys::audio::AudioDevice>,
+    pub audio_inputs: Vec<laminar_sys::audio::AudioDevice>,
+    /// The most recent switch may have failed or only changed some Windows roles.
+    pub audio_switch_failed: bool,
     /// Adapters Windows reports as connected: (is_wifi, name), e.g. `(false, "Ethernet")`.
     pub links: Vec<(bool, String)>,
     /// SSID of the Wi-Fi network the machine is on (readable without the Location permission).
@@ -86,6 +91,7 @@ pub enum Reply {
     Apps(Vec<AppEntry>),
     Files(u64, String, Vec<FileHit>),
     Control(ControlState),
+    AudioResult(bool),
     /// Visible networks, or the Windows error code (5: Location access is off).
     Wifi(Result<Vec<laminar_sys::radios::WifiNetwork>, u32>),
     Stats(Stats),
@@ -150,6 +156,9 @@ fn control_state() -> ControlState {
         volume: laminar_sys::audio::master_volume(),
         muted: laminar_sys::audio::is_muted(),
         mic_volume: laminar_sys::audio::mic_volume(),
+        audio_outputs: laminar_sys::audio::output_devices(),
+        audio_inputs: laminar_sys::audio::input_devices(),
+        audio_switch_failed: false,
         links: laminar_sys::radios::connected_links(),
         ssid: laminar_sys::radios::wifi_current().map(|(ssid, _)| ssid),
         wifi: laminar_sys::radios::wifi_on(),
@@ -206,6 +215,11 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Vec<Reply>>>, hwnd: isize) {
                     // The slider already shows the new level while the pointer moves, so this
                     // stays quiet: the next Control refresh reports what Windows really took.
                     laminar_sys::audio::set_mic_volume(v);
+                }
+                Req::SetAudioDevice { input, id } => {
+                    let ok = if input { laminar_sys::audio::set_default_input(&id) } else { laminar_sys::audio::set_default_output(&id) };
+                    post(Reply::AudioResult(ok));
+                    post(Reply::Control(control_state()));
                 }
                 Req::SetWifi(on) => {
                     laminar_sys::radios::set_wifi(on);

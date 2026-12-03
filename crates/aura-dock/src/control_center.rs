@@ -75,6 +75,7 @@ pub enum CAct {
     Do(WAct),
     /// Show or hide the network list.
     Networks,
+    AudioDevices(bool),
     TrayPage(isize),
 }
 
@@ -155,7 +156,7 @@ impl ControlCenter {
     /// The drop-down's height with the current content.
     fn height(&self, d: &Data) -> f32 {
         let tiles = TILE_H * 2.0 + TILE_GAP;
-        let sliders = ROW_H * 3.0;
+        let sliders = ROW_H * 3.0 + 56.0;
         let net = 30.0 + self.network_rows(d) as f32 * NET_ROW_H;
         PAD + HEAD_H + 10.0 + tiles + SEP_H + sliders + SEP_H + net + SEP_H + PLAYER_H + SEP_H + FOOT_H + PAD
     }
@@ -434,11 +435,13 @@ fn paint(c: &Canvas, d: &Data, networks_open: bool, hover: Option<Rect>, tray_pa
     let muted = d.control.muted.unwrap_or(false);
     let sound_text = if !available { crate::strings::tr("Unavailable") } else if muted { crate::strings::tr("Muted") } else { format!("{:.0}%", volume * 100.0) };
     y = slider_row(c, &mut hits, y, if muted || !available { G_MUTE } else { G_VOL }, "Sound", sound_text, if muted { 0.0 } else { volume }, available.then_some(WAct::Mute), available.then_some(WAct::Volume), BLUE);
+    y = audio_device_row(c, &mut hits, y, false, &d.control.audio_outputs, d.control.audio_switch_failed);
     // The microphone: the level of the default capture device, with the glyph as its mute
     // switch (a drag above zero unmutes it again).
     let mic = d.control.mic_volume.unwrap_or(0.7);
     let (mic_text, mic_frac) = if d.mic_muted { ("Muted".to_string(), 0.0) } else { (format!("{:.0}%", mic * 100.0), mic) };
     y = slider_row(c, &mut hits, y, G_MIC, "Microphone", mic_text, mic_frac, Some(WAct::Mic), Some(WAct::MicVolume), if d.mic_muted { ORANGE } else { GREEN });
+    y = audio_device_row(c, &mut hits, y, true, &d.control.audio_inputs, d.control.audio_switch_failed);
     let bright = d.brightness.unwrap_or(0.7);
     let (bright_text, bright_frac) = if d.brightness_unsupported {
         ("Not supported".to_string(), 0.0)
@@ -586,6 +589,20 @@ fn paint(c: &Canvas, d: &Data, networks_open: bool, hover: Option<Rect>, tray_pa
         c.rr(r.0, r.1, r.2, r.3, 12.0, c.ink(0.06));
     }
     (hits, icons)
+}
+
+/// The entire row opens a fresh list, without overlapping the slider hit area.
+fn audio_device_row(c: &Canvas, hits: &mut Vec<Hit>, y: f32, input: bool, devices: &[laminar_sys::audio::AudioDevice], failed: bool) -> f32 {
+    let ru = crate::strings::russian();
+    let prefix = if input { if ru { "Микрофон" } else { "Input" } } else if ru { "Выход" } else { "Output" };
+    let name = if failed { if ru { "Не удалось переключить; проверьте настройки звука" } else { "Switch failed; check Sound settings" } }
+        else { devices.iter().find(|d|d.is_default).map(|d| d.name.as_str()).unwrap_or(if ru { "Нет устройства" } else { "No device" }) };
+    let rect = (PAD + 38.0, y, c.w - 2.0 * PAD - 38.0, 25.0);
+    c.rr(rect.0, rect.1, rect.2, rect.3, 7.0, plate(c));
+    c.tw(&format!("{prefix}: {name}"), rect.0 + 8.0, rect.1 + 5.0, 11.0, 500, c.text2(), rect.2 - 30.0);
+    c.glyph(G_CHEV, rect.0 + rect.2 - 13.0, rect.1 + 12.0, 10.0, c.text2());
+    hits.push(Hit { rect, act: CAct::AudioDevices(input) });
+    y + 28.0
 }
 
 /// One slider row: glyph (with an optional toggle), name, bar, value. Returns the next y.

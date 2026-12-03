@@ -14,7 +14,7 @@ use windows::core::{IUnknown, GUID, HRESULT, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eCommunications, eConsole, eMultimedia, eRender, ERole, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ};
 
@@ -80,17 +80,18 @@ pub fn default_output_ids() -> [Option<String>; 3] {
     [eConsole, eMultimedia, eCommunications].map(|r| unsafe { en.GetDefaultAudioEndpoint(eRender, r).and_then(|d| d.GetId()).map(take_pwstr).ok() })
 }
 
-/// Active output devices with friendly names; the default (console role) is flagged.
-pub fn output_devices() -> Vec<AudioDevice> {
+/// Active endpoints with the console default flagged.
+fn devices(flow: EDataFlow) -> Vec<AudioDevice> {
     let Some(en) = enumerator() else { return Vec::new() };
     let mut out = Vec::new();
     unsafe {
-        let default_id = en.GetDefaultAudioEndpoint(eRender, eConsole).and_then(|d| d.GetId()).map(take_pwstr).unwrap_or_default();
-        let Ok(coll) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return out };
+        let default_id = en.GetDefaultAudioEndpoint(flow, eConsole).and_then(|d| d.GetId()).map(take_pwstr).unwrap_or_default();
+        let Ok(coll) = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else { return out };
         let n = coll.GetCount().unwrap_or(0);
         for i in 0..n {
             let Ok(dev) = coll.Item(i) else { continue };
             let id = dev.GetId().map(take_pwstr).unwrap_or_default();
+            if id.is_empty() { continue; }
             let name = dev
                 .OpenPropertyStore(STGM_READ)
                 .and_then(|ps| ps.GetValue(&PKEY_Device_FriendlyName))
@@ -101,6 +102,11 @@ pub fn output_devices() -> Vec<AudioDevice> {
     }
     out
 }
+
+/// Active speakers and headphones.
+pub fn output_devices() -> Vec<AudioDevice> { devices(eRender) }
+/// Active microphones and other recording endpoints.
+pub fn input_devices() -> Vec<AudioDevice> { devices(eCapture) }
 
 /// Vtable of `IPolicyConfig` (Windows 7+ layout, IID f8679f50-850a-41cf-9c72-430f290290c8).
 /// Declared by hand (the `#[interface]` macro needs a direct `windows-core` dependency).
@@ -133,8 +139,17 @@ const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af
 /// (console, multimedia, communications), like the Sound settings page does.
 /// Uses undocumented `IPolicyConfig`; returns false if unavailable or the id is unknown.
 pub fn set_default_output(id: &str) -> bool {
-    // Refuse ids that are not current active render endpoints.
-    if !output_devices().iter().any(|d| d.id == id) {
+    set_default_endpoint(id, eRender)
+}
+
+/// Makes an active recording device the default for all three Windows roles.
+pub fn set_default_input(id: &str) -> bool {
+    set_default_endpoint(id, eCapture)
+}
+
+fn set_default_endpoint(id: &str, flow: EDataFlow) -> bool {
+    // Refuse disconnected devices or an id belonging to the other direction.
+    if !devices(flow).iter().any(|d| d.id == id) {
         return false;
     }
     let Ok(unk) = (unsafe { CoCreateInstance::<_, IUnknown>(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) }) else {
