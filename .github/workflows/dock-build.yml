@@ -517,6 +517,14 @@ jobs:
             if ($started -and -not $guard.HasExited) { $guard.Kill(); $guard.WaitForExit() }
             $guard.Dispose()
           }
+      - name: Wallhaven catalogue and safe cache tests
+        shell: pwsh
+        working-directory: aura
+        run: |
+          $tests = cargo test --locked --release -p laminar-sys --lib wallhaven_catalog::tests -- --list
+          if ($LASTEXITCODE -ne 0 -or ($tests | Select-String 'wallhaven_catalog::tests').Count -lt 4) { throw 'Wallhaven tests not found' }
+          cargo test --locked --release -p laminar-sys --lib wallhaven_catalog::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Tests
         if: always()
         shell: pwsh

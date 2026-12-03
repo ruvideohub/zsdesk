@@ -274,6 +274,7 @@ const CMD_AUDIO_SETTINGS: usize = 3692;
 const CMD_AUDIO_DEVICE_BASE: usize = 200_000;
 const CMD_AUDIO_DEVICE_LIMIT: usize = 512;
 const CMD_RADIO_BROWSE: usize = 3693;
+const CMD_WALLPAPER_CATALOG: usize = 3694;
 const CMD_RADIO_STATION_BASE: usize = 100_000;
 /// Widgets on the panel: the section header's list once, then the gallery.
 const CMD_WIDGET_ADD: usize = 81;
@@ -2407,6 +2408,7 @@ impl Dock {
         dock_widgets.push(MenuItem::item("More Widgets…", CMD_WIDGET_ADD));
         m.push(MenuItem::submenu("Dock Widgets", dock_widgets));
         m.push(MenuItem::sep());
+        m.push(MenuItem::item(if crate::strings::russian() { "Обои Wallhaven…" } else { "Wallhaven wallpapers…" }, CMD_WALLPAPER_CATALOG));
         m.push(MenuItem::item("Dock Settings…", CMD_SETTINGS));
         if crate::updater::installed() {
         }
@@ -2810,6 +2812,7 @@ impl Dock {
                     self.services.send(Req::SetAudioDevice { input, id });
                 }
             }
+            CMD_WALLPAPER_CATALOG => crate::wallpaper_browser::open(self.hwnd,crate::strings::russian()),
             CMD_RADIO_LOAD => self.hub.radio_load(),
             CMD_RADIO_BROWSE => self.open_radio_browser(),
             CMD_RADIO_CHOOSE => self.hub.radio_choose(),

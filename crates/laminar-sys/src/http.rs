@@ -46,6 +46,9 @@ pub fn split_url(url: &str) -> Option<(String, u16, String)> {
 /// Performs an HTTPS request. `headers` are sent as-is ("Name", "value").
 /// Returns Err with a short reason for network failures (not for HTTP error statuses).
 pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Response, String> {
+    request_inner(method, url, headers, body, true)
+}
+fn request_inner(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, allow_redirects: bool) -> Result<Response, String> {
     struct H(*mut core::ffi::c_void);
     impl Drop for H {
         fn drop(&mut self) {
@@ -85,6 +88,12 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&
         if req.0.is_null() {
             return Err("request failed".into());
         }
+        if !allow_redirects {
+            let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+            // Failure must stop the request: following an untrusted redirect is not safe.
+            WinHttpSetOption(Some(req.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy))
+                .map_err(|_| "cannot disable redirects".to_string())?;
+        }
         let (bptr, blen) = match body {
             Some(b) => (Some(b.as_ptr() as *const core::ffi::c_void), b.len() as u32),
             None => (None, 0),
@@ -108,6 +117,11 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&
 /// GET with headers.
 pub fn get(url: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
     request("GET", url, headers, None)
+}
+
+/// GET a fixed service URL without following redirects to another host.
+pub fn get_no_redirect(url: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
+    request_inner("GET", url, headers, None, false)
 }
 
 /// POST a JSON body (adds Content-Type).
