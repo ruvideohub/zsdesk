@@ -33,6 +33,9 @@ use crate::config::ClockCorner;
 pub enum Kind { System, Network, Battery, Calendar, Weather, Radio, Power }
 
 impl Kind {
+    fn id(self) -> &'static str {
+        match self { Self::System => "system", Self::Network => "network", Self::Battery => "battery", Self::Calendar => "calendar", Self::Weather => "weather", Self::Radio => "radio", Self::Power => "power" }
+    }
     fn title(self) -> &'static str {
         match self { Self::System => "Система", Self::Network => "Сеть", Self::Battery => "Батарея", Self::Calendar => if crate::strings::russian() { "Календарь" } else { "Calendar" }, Self::Weather => if crate::strings::russian() { "Погода" } else { "Weather" }, Self::Radio => if crate::strings::russian() { "Радио" } else { "Radio" }, Self::Power => if crate::strings::russian() { "Питание" } else { "Power" } }
     }
@@ -165,9 +168,14 @@ struct SystemState {
     power_pending: Option<crate::desktop_power_policy::Action>,
     /// Pointer offset inside the card while dragging.
     drag: Option<(i32, i32)>,
+    saved_size: Option<(i32, i32)>,
 }
 
 impl SystemState {
+    fn point(&self, x:i32, y:i32) -> (f32,f32) {
+        let h=if self.kind == Kind::Calendar { CALENDAR_H } else { CARD_H };
+        crate::desktop_resize_windows::logical_point(self.hwnd,self.size(),(CARD_W,h),self.dpi,x,y)
+    }
     /// Screen pixels per logical pixel: the display's scale times the card's own size.
     fn k(&self) -> f32 {
         self.dpi.max(1.0) * self.prefs.scale_ok()
@@ -177,7 +185,7 @@ impl SystemState {
     fn size(&self) -> (i32, i32) {
         let k = self.k();
         let h = if self.kind == Kind::Calendar { CALENDAR_H } else { CARD_H };
-        ((CARD_W * k).round() as i32, (h * k).round() as i32)
+        self.saved_size.unwrap_or(((CARD_W * k).round() as i32, (h * k).round() as i32))
     }
 
     /// Move the card into the corner the settings ask for.
@@ -372,6 +380,11 @@ impl DesktopSystem {
                 power_press: None,
                 power_pending: None,
                 drag: None,
+                saved_size: {
+                    let cfg = crate::config::Config::load().unwrap_or_default();
+                    let h = if kind == Kind::Calendar { CALENDAR_H } else { CARD_H };
+                    cfg.desktop_widget_sizes.get(kind.id()).map(|_| crate::desktop_resize_windows::saved_size(&cfg, kind.id(), dpi, ((CARD_W*dpi*prefs.scale_ok()).round() as i32,(h*dpi*prefs.scale_ok()).round() as i32), (CARD_W,h)))
+                },
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*state as *const SystemState as isize);
             let card = Self { state };
@@ -413,13 +426,17 @@ impl DesktopSystem {
             return Ok(());
         }
 
-        let k = self.state.k();
-        let (card_w, card_h) = (CARD_W * k, if self.state.kind == Kind::Calendar { CALENDAR_H * k } else { CARD_H * k });
+        let base_h = if self.state.kind == Kind::Calendar { CALENDAR_H } else { CARD_H };
+        let (w,h) = crate::desktop_resize_windows::physical_size(self.state.hwnd,self.state.size());
+        let (k,ox,oy) = crate::desktop_resize_windows::fit(self.state.hwnd,self.state.size(),(CARD_W,base_h),self.state.dpi);
         let root = &self.state.root;
         root.Children()?.RemoveAll()?;
-
         use crate::desktop_style as style;
-        style::surface(c, root, self.state.backdrop.as_ref(), card_w, card_h, k)?;
+        style::surface(c, root, self.state.backdrop.as_ref(), w as f32, h as f32, self.state.dpi)?;
+        let content = c.CreateContainerVisual()?;
+        content.SetOffset(crate::ui::v3(ox,oy,0.0))?;
+        root.Children()?.InsertAtTop(&content)?;
+        let root = &content;
         let (subtitle, glyph) = match self.state.kind {
             Kind::System => ("НАГРУЗКА УСТРОЙСТВА", "\u{E7F4}"),
             Kind::Network => ("СКОРОСТЬ СОЕДИНЕНИЯ", "\u{E701}"),
@@ -574,6 +591,12 @@ fn state_of(hwnd: HWND) -> Option<&'static mut SystemState> {
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let resize_context = state_of(hwnd).map(|s| (s.prefs.locked || (s.kind == Kind::Power && s.power_pending.is_some()), s.monitor, s.dpi, s.dock, if s.kind == Kind::Calendar { CALENDAR_H } else { CARD_H }));
+    if let Some((locked, monitor, dpi, dock, h)) = resize_context {
+        if crate::desktop_resize_windows::handle(hwnd,message,locked,monitor,dpi,dock,(CARD_W,h)) {
+            return LRESULT(if message == windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR { 1 } else { 0 });
+        }
+    }
     match message {
         // Right-click (and the keyboard menu key) opens the card's menu, drawn by the panel.
         WM_RBUTTONUP | WM_CONTEXTMENU => {
@@ -608,7 +631,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
                     let mut point = POINT::default();
                     let mut rect = RECT::default();
                     unsafe { let _ = GetCursorPos(&mut point); let _ = GetWindowRect(hwnd, &mut rect); }
-                    let target = crate::desktop_power_policy::hit((point.x-rect.left) as f32/state.k(), (point.y-rect.top) as f32/state.k());
+                    let target = { let (x,y)=state.point(point.x-rect.left,point.y-rect.top); crate::desktop_power_policy::hit(x,y) };
                     state.power_press = Some(PowerPress { x: point.x, y: point.y, grab_x: point.x-rect.left, grab_y: point.y-rect.top, target, moved: false });
                     unsafe { let _ = SetCapture(hwnd); }
                     return LRESULT(0);
@@ -617,7 +640,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
                     let mut point = POINT::default();
                     let mut rect = RECT::default();
                     unsafe { let _ = GetCursorPos(&mut point); let _ = GetWindowRect(hwnd, &mut rect); }
-                    if let Some(action) = crate::desktop_radio::hit((point.x - rect.left) as f32 / state.k(), (point.y - rect.top) as f32 / state.k()) {
+                    if let Some(action) = { let (x,y)=state.point(point.x-rect.left,point.y-rect.top); crate::desktop_radio::hit(x,y) } {
                         crate::desktop_radio::request(state.dock, hwnd, action);
                         return LRESULT(0);
                     }
@@ -730,7 +753,7 @@ fn power_release(hwnd: HWND) -> Option<crate::desktop_power_policy::Action> {
             unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(state.dock), state.kind.moved_message(), WPARAM(rect.left as isize as usize), LPARAM(rect.top as isize)); }
             None
         } else if !moved && p.x >= rect.left && p.x < rect.right && p.y >= rect.top && p.y < rect.bottom {
-            let target = crate::desktop_power_policy::hit((p.x-rect.left) as f32/state.k(), (p.y-rect.top) as f32/state.k());
+            let target = { let (x,y)=state.point(p.x-rect.left,p.y-rect.top); crate::desktop_power_policy::hit(x,y) };
             if target != press.target { None } else {
                 let now = state.power_epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 let gap = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64;

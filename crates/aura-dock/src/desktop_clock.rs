@@ -122,6 +122,7 @@ struct ClockState {
     drawn: String,
     /// Pointer offset inside the card while dragging.
     drag: Option<(i32, i32)>,
+    saved_size: Option<(i32, i32)>,
 }
 
 /// One of the panel's own windows (the card, the dock, its pop-ups).
@@ -162,7 +163,7 @@ impl ClockState {
     fn size(&self) -> (i32, i32) {
         let k = self.k();
         let h = if self.prefs.date { CARD_H } else { CARD_H_SHORT };
-        ((CARD_W * k).round() as i32, (h * k).round() as i32)
+        self.saved_size.unwrap_or(((CARD_W * k).round() as i32, (h * k).round() as i32))
     }
 
     /// Move the card into the corner the settings ask for.
@@ -297,6 +298,11 @@ impl DesktopClock {
                 prefs,
                 drawn: String::new(),
                 drag: None,
+                saved_size: {
+                    let cfg = crate::config::Config::load().unwrap_or_default();
+                    let h = if prefs.date { CARD_H } else { CARD_H_SHORT };
+                    cfg.desktop_widget_sizes.get("clock").map(|_| crate::desktop_resize_windows::saved_size(&cfg, "clock", dpi, ((CARD_W*dpi*prefs.scale_ok()).round() as i32,(h*dpi*prefs.scale_ok()).round() as i32), (CARD_W,h)))
+                },
             });
             // The window procedure reaches its state through this pointer. `state` is
             // boxed, so the address stays valid when the panel moves the clock around.
@@ -342,12 +348,17 @@ impl DesktopClock {
             return Ok(());
         }
 
-        let k = self.state.k();
-        let (card_w, card_h) = card_size(self.state.prefs, k);
+        let base_h = if self.state.prefs.date { CARD_H } else { CARD_H_SHORT };
+        let (w,h) = crate::desktop_resize_windows::physical_size(self.state.hwnd, self.state.size());
+        let (k, ox, oy) = crate::desktop_resize_windows::fit(self.state.hwnd, self.state.size(), (CARD_W,base_h), self.state.dpi);
+        let (card_w, _card_h) = card_size(self.state.prefs, k);
         let root = &self.state.root;
         root.Children()?.RemoveAll()?;
-
-        crate::desktop_style::surface(c, root, self.state.backdrop.as_ref(), card_w, card_h, k)?;
+        crate::desktop_style::surface(c, root, self.state.backdrop.as_ref(), w as f32, h as f32, self.state.dpi)?;
+        let content = c.CreateContainerVisual()?;
+        content.SetOffset(v3(ox,oy,0.0))?;
+        root.Children()?.InsertAtTop(&content)?;
+        let root = &content;
 
         // A quiet kicker gives the clock context without competing with the time.
         let dot_color = if theme::high_contrast() { theme::ink(0.20) } else { theme::accent() };
@@ -421,6 +432,12 @@ fn state_of(hwnd: HWND) -> Option<&'static mut ClockState> {
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let resize_context = state_of(hwnd).map(|s| (s.prefs.locked, s.monitor, s.dpi, s.dock, if s.prefs.date { CARD_H } else { CARD_H_SHORT }));
+    if let Some((locked, monitor, dpi, dock, h)) = resize_context {
+        if crate::desktop_resize_windows::handle(hwnd,message,locked,monitor,dpi,dock,(CARD_W,h)) {
+            return LRESULT(if message == windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR { 1 } else { 0 });
+        }
+    }
     match message {
         // Right-click (and the keyboard menu key) opens the card's own menu.
         WM_RBUTTONUP | WM_CONTEXTMENU => {

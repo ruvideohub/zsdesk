@@ -117,6 +117,7 @@ pub const WM_APP_RADIO_MOVED: u32 = WM_APP + 49;
 pub const WM_APP_RADIO_REQUEST: u32 = WM_APP + 50;
 pub const WM_APP_POWER_MENU: u32 = WM_APP + 51;
 pub const WM_APP_POWER_MOVED: u32 = WM_APP + 52;
+pub const WM_APP_WIDGET_RESIZED: u32 = WM_APP + 53;
 /// Re-check whether the pointer is over the dock (after a drag that bypassed hover tracking).
 const WM_APP_RESYNC_HOVER: u32 = WM_APP + 5;
 /// The tray icons changed (see tray.rs).
@@ -2822,11 +2823,11 @@ impl Dock {
             }
             cmd if (CMD_SYSTEM_SCALE_BASE..CMD_SYSTEM_SCALE_BASE + CLOCK_SCALES.len()).contains(&cmd) => {
                 let scale = CLOCK_SCALES[cmd - CMD_SYSTEM_SCALE_BASE];
-                self.save_and_apply(|c| c.system_scale = scale);
+                self.save_and_apply(|c| { c.system_scale = scale; c.desktop_widget_sizes.remove("system"); });
             }
             cmd if (CMD_CLOCK_SCALE_BASE..CMD_CLOCK_SCALE_BASE + CLOCK_SCALES.len()).contains(&cmd) => {
                 let scale = CLOCK_SCALES[cmd - CMD_CLOCK_SCALE_BASE];
-                self.save_and_apply(|c| c.clock_scale = scale);
+                self.save_and_apply(|c| { c.clock_scale = scale; c.desktop_widget_sizes.remove("clock"); });
             }
             CMD_WIDGET_ADD => {
                 if !self.launchpad.open {
@@ -5881,25 +5882,26 @@ impl Dock {
         if old.per_display_windows != self.cfg.per_display_windows {
             self.rescan();
         }
-        if old.desktop_network != self.cfg.desktop_network || old.network_pos != self.cfg.network_pos || old.network_locked != self.cfg.network_locked {
+        if old.desktop_widget_sizes.get("network") != self.cfg.desktop_widget_sizes.get("network") || old.desktop_network != self.cfg.desktop_network || old.network_pos != self.cfg.network_pos || old.network_locked != self.cfg.network_locked {
             self.restart_extra(0);
         }
-        if old.desktop_battery != self.cfg.desktop_battery || old.battery_pos != self.cfg.battery_pos || old.battery_locked != self.cfg.battery_locked {
+        if old.desktop_widget_sizes.get("battery") != self.cfg.desktop_widget_sizes.get("battery") || old.desktop_battery != self.cfg.desktop_battery || old.battery_pos != self.cfg.battery_pos || old.battery_locked != self.cfg.battery_locked {
             self.restart_extra(1);
         }
-        if old.desktop_calendar != self.cfg.desktop_calendar || old.calendar_pos != self.cfg.calendar_pos || old.calendar_locked != self.cfg.calendar_locked || old.language != self.cfg.language {
+        if old.desktop_widget_sizes.get("calendar") != self.cfg.desktop_widget_sizes.get("calendar") || old.desktop_calendar != self.cfg.desktop_calendar || old.calendar_pos != self.cfg.calendar_pos || old.calendar_locked != self.cfg.calendar_locked || old.language != self.cfg.language {
             self.restart_extra(2);
         }
-        if old.desktop_weather != self.cfg.desktop_weather || old.desktop_weather_pos != self.cfg.desktop_weather_pos || old.desktop_weather_locked != self.cfg.desktop_weather_locked || old.language != self.cfg.language || old.weather_city != self.cfg.weather_city || old.weather_lat.to_bits() != self.cfg.weather_lat.to_bits() || old.weather_lon.to_bits() != self.cfg.weather_lon.to_bits() {
+        if old.desktop_widget_sizes.get("weather") != self.cfg.desktop_widget_sizes.get("weather") || old.desktop_weather != self.cfg.desktop_weather || old.desktop_weather_pos != self.cfg.desktop_weather_pos || old.desktop_weather_locked != self.cfg.desktop_weather_locked || old.language != self.cfg.language || old.weather_city != self.cfg.weather_city || old.weather_lat.to_bits() != self.cfg.weather_lat.to_bits() || old.weather_lon.to_bits() != self.cfg.weather_lon.to_bits() {
             self.restart_extra(4);
         }
-        if old.desktop_radio != self.cfg.desktop_radio || old.desktop_radio_pos != self.cfg.desktop_radio_pos || old.desktop_radio_locked != self.cfg.desktop_radio_locked || old.language != self.cfg.language {
+        if old.desktop_widget_sizes.get("radio") != self.cfg.desktop_widget_sizes.get("radio") || old.desktop_radio != self.cfg.desktop_radio || old.desktop_radio_pos != self.cfg.desktop_radio_pos || old.desktop_radio_locked != self.cfg.desktop_radio_locked || old.language != self.cfg.language {
             self.restart_extra(5);
         }
-        if old.desktop_power != self.cfg.desktop_power || old.desktop_power_pos != self.cfg.desktop_power_pos || old.desktop_power_locked != self.cfg.desktop_power_locked || old.language != self.cfg.language {
+        if old.desktop_widget_sizes.get("power") != self.cfg.desktop_widget_sizes.get("power") || old.desktop_power != self.cfg.desktop_power || old.desktop_power_pos != self.cfg.desktop_power_pos || old.desktop_power_locked != self.cfg.desktop_power_locked || old.language != self.cfg.language {
             self.restart_extra(6);
         }
-        if old.desktop_system != self.cfg.desktop_system
+        if old.desktop_widget_sizes.get("system") != self.cfg.desktop_widget_sizes.get("system")
+            || old.desktop_system != self.cfg.desktop_system
             || old.system_corner != self.cfg.system_corner
             || (old.system_scale - self.cfg.system_scale).abs() > f32::EPSILON
             || old.system_locked != self.cfg.system_locked
@@ -5907,7 +5909,8 @@ impl Dock {
         {
             self.restart_system();
         }
-        if old.desktop_clock != self.cfg.desktop_clock
+        if old.desktop_widget_sizes.get("clock") != self.cfg.desktop_widget_sizes.get("clock")
+            || old.desktop_clock != self.cfg.desktop_clock
             || crate::desktop_clock::Prefs::from_config(&old) != crate::desktop_clock::Prefs::from_config(&self.cfg)
         {
             self.restart_clock();
@@ -6244,6 +6247,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_APP_RADIO_MOVED => {
             let (x, y) = (wp.0 as i32, lp.0 as i32);
             with_dock(|d| d.save_and_apply(|c| c.desktop_radio_pos = Some([x, y])));
+            return LRESULT(0);
+        }
+        WM_APP_WIDGET_RESIZED => {
+            let child = HWND(wp.0 as *mut _);
+            with_dock(|d| d.desktop_widget_resized(child));
             return LRESULT(0);
         }
         WM_APP_POWER_MENU => {
@@ -6904,6 +6912,30 @@ impl Dock {
         }
     }
 
+    /// Save size and origin together. Only accept windows of the child we started.
+    fn desktop_widget_resized(&mut self, child: HWND) {
+        let mut pid = 0;
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(child, Some(&mut pid)); }
+        if pid == 0 { return; }
+        let id = if self.clock_host.as_ref().is_some_and(|c| c.id() == pid) { "clock" }
+            else if self.system_host.as_ref().is_some_and(|c| c.id() == pid) { "system" }
+            else if let Some(i) = self.extra_hosts.iter().position(|c| c.as_ref().is_some_and(|c| c.id() == pid)) {
+                match i { 0 => "network", 1 => "battery", 2 => "calendar", 4 => "weather", 5 => "radio", 6 => "power", _ => return }
+            } else { return };
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(child, &mut rect) }.is_err() || rect.right <= rect.left || rect.bottom <= rect.top { return; }
+        let dpi = crate::displays::all().first().map(|d| d.dpi as f32 / 96.0).unwrap_or(1.0).max(1.0);
+        let size = [(rect.right-rect.left) as f32/dpi, (rect.bottom-rect.top) as f32/dpi];
+        let pos = Some([rect.left,rect.top]);
+        self.save_and_apply(|c| {
+            c.desktop_widget_sizes.insert(id.to_owned(), size);
+            match id { "clock" => c.clock_pos=pos, "system" => c.system_pos=pos,
+                "network" => c.network_pos=pos, "battery" => c.battery_pos=pos,
+                "calendar" => c.calendar_pos=pos, "weather" => c.desktop_weather_pos=pos,
+                "radio" => c.desktop_radio_pos=pos, "power" => c.desktop_power_pos=pos, _ => {} }
+        });
+    }
+
     /// Reply only to a window belonging to the radio child we started. As with other
     /// WM_APP messages this is not an authentication boundary against local processes.
     fn desktop_radio_request(&mut self, child: HWND, action: isize) {
@@ -6985,7 +7017,7 @@ impl Dock {
         m.push(MenuItem::sep());
         for (index, (name, scale)) in CLOCK_SIZE_NAMES.iter().zip(CLOCK_SCALES).enumerate() {
             let name = match *name { "Compact" => "Компактный", "Large" => "Крупный", _ => "Обычный" };
-            m.push(MenuItem::item(format!("Размер: {name}"), CMD_SYSTEM_SCALE_BASE + index).checked((prefs.scale - scale).abs() < 0.01));
+            m.push(MenuItem::item(format!("Размер: {name}"), CMD_SYSTEM_SCALE_BASE + index).checked(!self.cfg.desktop_widget_sizes.contains_key("system") && (prefs.scale - scale).abs() < 0.01));
         }
         m.push(MenuItem::sep());
         m.push(MenuItem::item("Закрепить положение", CMD_SYSTEM_LOCK).checked(self.cfg.system_locked));
@@ -7013,7 +7045,7 @@ impl Dock {
         }
         m.push(MenuItem::sep());
         for (index, (name, scale)) in CLOCK_SIZE_NAMES.iter().zip(CLOCK_SCALES).enumerate() {
-            m.push(MenuItem::item(format!("Size: {name}"), CMD_CLOCK_SCALE_BASE + index).checked((prefs.scale - scale).abs() < 0.01));
+            m.push(MenuItem::item(format!("Size: {name}"), CMD_CLOCK_SCALE_BASE + index).checked(!self.cfg.desktop_widget_sizes.contains_key("clock") && (prefs.scale - scale).abs() < 0.01));
         }
         m.push(MenuItem::sep());
         m.push(MenuItem::item("24-Hour Time", CMD_CLOCK_24H).checked(!prefs.hour12));

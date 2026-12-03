@@ -92,3 +92,21 @@ pub fn fit(w: f32, h: f32, base_w: f32, base_h: f32, max_scale: f32) -> (f32,f32
         assert!(((p.1-y)/k-100.0).abs()<0.001);
     }
 }
+
+#[cfg(test)]
+#[path = "desktop_power_policy.rs"]
+mod power;
+#[cfg(test)]
+mod interaction_tests {
+    use super::{fit, power};
+    #[test]
+    fn power_buttons_follow_the_scaled_visuals() {
+        for (w,h,dpi) in [(268.0,168.0,1.0),(500.0,240.0,1.0),(300.0,300.0,1.0),(536.0,336.0,2.0)] {
+            let (k,ox,oy)=fit(w,h,268.0,168.0,1.5*dpi);
+            for (logical, action) in [(50.0,power::Action::SignOut),(130.0,power::Action::Restart),(210.0,power::Action::ShutDown)] {
+                let (screen_x,screen_y)=(ox+logical*k,oy+100.0*k);
+                assert_eq!(power::hit((screen_x-ox)/k,(screen_y-oy)/k),Some(action));
+            }
+        }
+    }
+}
