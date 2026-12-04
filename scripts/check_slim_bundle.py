@@ -15,6 +15,7 @@ bins = {e['name']: e['source'] for e in entries if e['name'].lower().endswith('.
 assert bins == {
     'AuraDock.exe': {'kind':'cargo','package':'aura-dock','bin':'aura-dock'},
     'widgets.exe': {'kind':'cargo','package':'aura-dock','bin':'widgets'},
+    'AuraGallery.exe': {'kind':'cargo','package':'aura-gallery','bin':'AuraGallery'},
 }
 assert not any('WindowHook' in e['name'] for e in entries)
 for p in ['packaging/windows/aura.iss', 'packaging/windows/install.ps1']:

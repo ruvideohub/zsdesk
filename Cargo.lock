@@ -606,6 +606,7 @@ dependencies = [
 name = "aura-gallery"
 version = "0.3.23"
 dependencies = [
+ "embed-resource",
  "gpui-kit",
  "laminar-sys",
 ]

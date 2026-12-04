@@ -118,7 +118,7 @@ for path in (ROOT / "crates" / "aura-dock" / "src").rglob("*.rs"):
         fail(f"Dock has a direct Fences launch/dependency reference: {path}")
 install_helper = read(ROOT / "packaging" / "windows" / "install.ps1")
 aura_installer = read(ROOT / "packaging" / "windows" / "aura.iss")
-if "@('AuraDock.exe','widgets.exe')" not in install_helper:
+if "@('AuraDock.exe','widgets.exe','AuraGallery.exe')" not in install_helper:
     fail("Dock script must require and remove only its own executables")
 if "'Fences.lnk'" in install_helper or "'AuraDock', 'aura-dock', 'Fences', 'widgets'" in install_helper:
     fail("Dock installer must not manage Fences shortcuts or processes")

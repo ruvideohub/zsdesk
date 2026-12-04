@@ -56,7 +56,7 @@ function New-OwnShortcut([string]$path, [string]$target, [string]$arguments) {
     } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
 }
 function Assert-NotRunning {
-    foreach ($name in @('AuraDock', 'aura-dock', 'widgets')) {
+    foreach ($name in @('AuraDock', 'aura-dock', 'widgets', 'AuraGallery')) {
         foreach ($process in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
             try { $path = $process.Path } catch { $path = $null }
             if ($path -and [IO.Path]::GetDirectoryName($path).Equals($Dir, [StringComparison]::OrdinalIgnoreCase)) {
@@ -97,7 +97,7 @@ if ($Remove) {
     Remove-OwnShortcut $desktopLink $Dock
     # Only delete files exactly matching this installation receipt. Keep modified files,
     # scripts, licenses, the manifest and all unknown/user-owned files.
-    foreach ($name in @('AuraDock.exe','widgets.exe')) {
+    foreach ($name in @('AuraDock.exe','widgets.exe','AuraGallery.exe')) {
         $path = Join-Path $Dir $name
         $record = $receipt.files.PSObject.Properties[$name]
         if ($record -and (Test-Path -LiteralPath $path -PathType Leaf)) {
@@ -120,7 +120,7 @@ if ($Dir.Equals($legacyDir, [StringComparison]::OrdinalIgnoreCase) -or (Test-Pat
 }
 $current = Get-DockStartup
 if ($null -ne $current -and -not (Test-OwnStartup $current)) { throw 'Запись AuraDock принадлежит другой установке и не изменена.' }
-$required = @('AuraDock.exe','widgets.exe')
+$required = @('AuraDock.exe','widgets.exe','AuraGallery.exe')
 $manifestPath = Join-Path $Source 'manifest.json'
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Нет manifest.json: установка неполного набора запрещена.' }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json

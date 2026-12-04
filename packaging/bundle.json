@@ -29,6 +29,18 @@
       "required": true
     },
     {
+      "name": "AuraGallery.exe",
+      "role": "gallery",
+      "title": "Галерея обоев",
+      "note": "Открывается из меню дока; английский интерфейс — флаг --en.",
+      "source": {
+        "kind": "cargo",
+        "package": "aura-gallery",
+        "bin": "AuraGallery"
+      },
+      "required": true
+    },
+    {
       "name": "install.ps1",
       "role": "installer",
       "title": "Установка",

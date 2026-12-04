@@ -59,13 +59,15 @@ jobs:
           python scripts/check_fences_boundary.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - name: Build Fences, Dock and widgets
+      - name: Build Fences, Dock, widgets and gallery
         working-directory: aura
         shell: pwsh
         run: |
           cargo build --locked --release -p aura-fences --bin Fences
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked --release -p aura-dock --bins
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release -p aura-gallery --bin AuraGallery
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           exit $LASTEXITCODE
       - name: Package standalone Fences

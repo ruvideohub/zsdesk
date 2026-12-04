@@ -131,6 +131,7 @@ def draw_service_icon(units=BOX, scale=SUPERSAMPLE):
 
 def main():
     write("crates/aura-dock/resources/aura-dock.ico", draw_icon)
+    write("crates/aura-gallery/resources/aura-gallery.ico", draw_icon)
 
 
 def write(path, paint):

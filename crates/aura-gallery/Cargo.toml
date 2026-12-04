@@ -12,3 +12,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit = "0.12.0"
 laminar-sys = { path = "../laminar-sys" }
+
+[build-dependencies]
+# Gives the gallery executable its icon and version block (see build.rs).
+embed-resource = "3.0"

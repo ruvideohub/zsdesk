@@ -8,8 +8,8 @@
 #ifndef MyAppVersion
 #error MyAppVersion is required
 #endif
-#if !FileExists(SourceDir + "\AuraDock.exe") || !FileExists(SourceDir + "\widgets.exe") || !FileExists(SourceDir + "\manifest.json")
-#error AuraDock.exe, widgets.exe and manifest.json are required
+#if !FileExists(SourceDir + "\AuraDock.exe") || !FileExists(SourceDir + "\widgets.exe") || !FileExists(SourceDir + "\AuraGallery.exe") || !FileExists(SourceDir + "\manifest.json")
+#error AuraDock.exe, widgets.exe, AuraGallery.exe and manifest.json are required
 #endif
 
 [Setup]
@@ -38,7 +38,7 @@ MinVersion=10.0.18362
 SetupIconFile=..\..\crates\aura-dock\resources\aura-dock.ico
 UninstallDisplayIcon={app}\AuraDock.exe
 CloseApplications=yes
-CloseApplicationsFilter=AuraDock.exe,widgets.exe
+CloseApplicationsFilter=AuraDock.exe,widgets.exe,AuraGallery.exe
 RestartApplications=no
 
 [Languages]
@@ -52,6 +52,7 @@ Name: "autostart"; Description: "Start Dock when I sign in to Windows"; GroupDes
 [Files]
 Source: "{#SourceDir}\AuraDock.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\widgets.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\AuraGallery.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\manifest.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\install.cmd"; DestDir: "{app}"; Flags: ignoreversion
