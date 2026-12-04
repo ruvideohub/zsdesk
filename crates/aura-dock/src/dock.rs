@@ -2848,9 +2848,13 @@ impl Dock {
                 // second, GDI implementation anymore.
                 let launched = std::env::current_exe().ok()
                     .and_then(|exe| exe.parent().map(|dir| dir.join("AuraGallery.exe")))
-                    .and_then(|path| std::process::Command::new(&path)
-                        .arg(if crate::strings::russian() {"--ru"} else {"--en"})
-                        .spawn().ok())
+                    .and_then(|path| {
+                        use std::os::windows::process::CommandExt;
+                        std::process::Command::new(&path)
+                            .arg(if crate::strings::russian() {"--ru"} else {"--en"})
+                            .creation_flags(0x0800_0000)
+                            .spawn().ok()
+                    })
                     .is_some();
                 if !launched {
                     let message = if crate::strings::russian() {

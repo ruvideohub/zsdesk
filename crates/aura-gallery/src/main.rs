@@ -2,7 +2,12 @@
 //!
 //! Three-pane layout: filter sidebar, card grid, detail panel. Network work
 //! runs on the background executor; the UI thread only renders state.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+
+use std::collections::HashSet;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -78,6 +83,12 @@ struct Gallery {
     status_err: bool,
     busy: bool,
     generation: u64,
+    thumb_ok: HashSet<String>,
+    thumb_rx: Option<mpsc::Receiver<(String, bool)>>,
+    thumb_pending: usize,
+    thumb_gen: u64,
+    dl_rx: Option<mpsc::Receiver<u64>>,
+    dl: Option<(String, u64, u64)>,
 }
 
 impl Gallery {
@@ -109,6 +120,12 @@ impl Gallery {
             status_err: false,
             busy: false,
             generation: 0,
+            thumb_ok: HashSet::new(),
+            thumb_rx: None,
+            thumb_pending: 0,
+            thumb_gen: 0,
+            dl_rx: None,
+            dl: None,
         }
     }
 
@@ -116,6 +133,111 @@ impl Gallery {
         self.status = text;
         self.status_err = err;
         cx.notify();
+    }
+
+    /// Download the thumbnails of the current results into the local cache and
+    /// re-render as each one lands. Rendering always reads the cache, never the
+    /// network: gpui's own URL loader is unreliable, WinHTTP is not.
+    fn start_thumbs(&mut self, cx: &mut Context<Self>) {
+        self.thumb_ok.clear();
+        self.thumb_gen += 1;
+        let gen = self.thumb_gen;
+        let items = self.items.clone();
+        self.thumb_pending = items.len();
+        if items.is_empty() {
+            self.thumb_rx = None;
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.thumb_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = laminar_sys::com_init_sta();
+            let dir = gallery_data_dir().join("thumbs");
+            let _ = std::fs::create_dir_all(&dir);
+            for it in &items {
+                let dest = dir.join(format!("{}.jpg", it.id()));
+                if !dest.exists() {
+                    if let Ok(resp) = laminar_sys::http::get_no_redirect(&it.thumbnail_url(), &[]) {
+                        if resp.ok() && resp.body.len() > 1024 && resp.body.starts_with(&[0xff, 0xd8]) {
+                            let _ = std::fs::write(&dest, &resp.body);
+                        }
+                    }
+                }
+                if tx.send((it.id().to_string(), dest.exists())).is_err() {
+                    break;
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            loop {
+                let more = this
+                    .update(cx, |this, cx| {
+                        if this.thumb_gen != gen {
+                            return false;
+                        }
+                        let mut notify = false;
+                        if let Some(rx) = &this.thumb_rx {
+                            while let Ok((id, ok)) = rx.try_recv() {
+                                if ok {
+                                    this.thumb_ok.insert(id);
+                                }
+                                this.thumb_pending = this.thumb_pending.saturating_sub(1);
+                                notify = true;
+                            }
+                        }
+                        if notify {
+                            cx.notify();
+                        }
+                        this.thumb_pending > 0
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Pump download progress from the worker channel into the detail-pane bar.
+    fn watch_dl(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let more = this
+                    .update(cx, |this, cx| {
+                        let mut notify = false;
+                        let mut alive = false;
+                        if let Some(rx) = &this.dl_rx {
+                            loop {
+                                match rx.try_recv() {
+                                    Ok(done) => {
+                                        if let Some(dl) = &mut this.dl {
+                                            dl.1 = done;
+                                        }
+                                        notify = true;
+                                    }
+                                    Err(mpsc::TryRecvError::Empty) => {
+                                        alive = true;
+                                        break;
+                                    }
+                                    Err(mpsc::TryRecvError::Disconnected) => break,
+                                }
+                            }
+                        }
+                        if notify {
+                            cx.notify();
+                        }
+                        alive
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+        })
+        .detach();
     }
 
     fn search(&mut self, page: u32, cx: &mut Context<Self>) {
@@ -155,6 +277,7 @@ impl Gallery {
                         this.page = page;
                         this.items = items;
                         this.selected = None;
+                        this.start_thumbs(cx);
                         this.status = if ru {
                             format!("Страница {page} · {n} результатов")
                         } else {
@@ -192,18 +315,27 @@ impl Gallery {
         self.busy = true;
         self.set_status(
             if self.ru {
-                "Подготовка обоев…".into()
+                "Скачивание обоев…".into()
             } else {
-                "Preparing wallpaper…".into()
+                "Downloading wallpaper…".into()
             },
             false,
             cx,
         );
         let ru = self.ru;
+        let dest = cache_path(&item);
+        let id = item.id().to_string();
+        let total = item.file_size.max(1);
+        let (tx, rx) = mpsc::channel::<u64>();
+        self.dl = Some((id, 0, total));
+        self.dl_rx = Some(rx);
+        self.watch_dl(cx);
         let task = cx.background_executor().spawn(async move {
             laminar_sys::com_init_sta();
             (|| -> Result<(), String> {
-                let path = wh::download(&item)?;
+                let path = wh::fetch_original(&item, &dest, &mut |done| {
+                    let _ = tx.send(done);
+                })?;
                 if !laminar_sys::connectors::apply_wallpaper(&path.to_string_lossy()) {
                     return Err(if ru {
                         "Windows не смог установить обои".into()
@@ -218,6 +350,8 @@ impl Gallery {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                this.dl = None;
+                this.dl_rx = None;
                 match result {
                     Ok(()) => {
                         this.set_status(
@@ -257,18 +391,32 @@ impl Gallery {
             cx,
         );
         let ru = self.ru;
+        let dest = cache_path(&item);
+        let id = item.id().to_string();
+        let total = item.file_size.max(1);
+        let (tx, rx) = mpsc::channel::<u64>();
+        self.dl = Some((id, 0, total));
+        self.dl_rx = Some(rx);
+        self.watch_dl(cx);
         let task = cx.background_executor().spawn(async move {
             laminar_sys::com_init_sta();
-            wh::download(&item).map(|p| {
-                p.file_name()
+            (|| -> Result<String, String> {
+                wh::fetch_original(&item, &dest, &mut |done| {
+                    let _ = tx.send(done);
+                })?;
+                let path = wh::import_cached(&item, &dest)?;
+                Ok(path
+                    .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            })
+                    .unwrap_or_default())
+            })()
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                this.dl = None;
+                this.dl_rx = None;
                 match result {
                     Ok(name) => {
                         let text = if ru {
@@ -364,6 +512,7 @@ impl Gallery {
                     format!("Favorites: {}", self.items.len())
                 };
                 self.status_err = false;
+                self.start_thumbs(cx);
                 cx.notify();
                 return;
             }
@@ -510,7 +659,6 @@ impl Gallery {
         let item = &item;
         let selected = self.selected == Some(index);
         let fav = self.favorites.iter().any(|f| f.id() == item.id());
-        let url = item.thumbnail_url();
         let cat = category_label(item.category.as_str(), self.ru);
         let views = fmt_views(item.views);
 
@@ -522,12 +670,24 @@ impl Gallery {
             .overflow_hidden()
             .border_1()
             .border_color(if selected { rgb(ACCENT) } else { rgb(BORDER) })
-            .child(
-                img(url)
+            .child(if self.thumb_ok.contains(item.id()) {
+                img(thumb_path(item.id()))
                     .id(format!("thumb-{}", item.id()))
                     .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(CARD_ALT))
+                    .text_size(px(16.))
+                    .text_color(rgb(MUTED))
+                    .child("…".to_string())
+                    .into_any_element()
+            })
             .child(
                 // category chip, top-left
                 div()
@@ -803,12 +963,24 @@ impl Gallery {
                 .overflow_hidden()
                 .border_1()
                 .border_color(rgb(BORDER))
-                .child(
-                    img(item.thumbnail_url())
+                .child(if self.thumb_ok.contains(item.id()) {
+                    img(thumb_path(item.id()))
                         .id(format!("preview-{}", item.id()))
                         .size_full()
-                        .object_fit(ObjectFit::Cover),
-                ),
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                } else {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(CARD_ALT))
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(if ru { "Загрузка обложки…" } else { "Loading…" }.to_string())
+                        .into_any_element()
+                }),
             None => div()
                 .w_full()
                 .h(px(150.))
@@ -899,8 +1071,44 @@ impl Gallery {
             "Add to Favorites"
         };
 
+        let (bar_w, prog_label) = match (&self.dl, selected) {
+            (Some((id, done, total)), Some(item)) if item.id() == id.as_str() => {
+                let pct = (*done as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
+                let text = format!("{:.0}% · {} / {}", pct * 100.0, fmt_size(*done), fmt_size(*total));
+                (pct, text)
+            }
+            _ => (0.0, String::new()),
+        };
+        let progress = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(rgb(CARD_ALT))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(ACCENT))
+                            .w(px(268.0 * bar_w)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(MUTED))
+                    .child(prog_label),
+            );
+
         panel
             .child(preview)
+            .child(progress)
             .child(title)
             .child(meta)
             .child(tags_label)
@@ -952,6 +1160,27 @@ fn catl(ru: bool, l: &str) -> String {
         }
         .to_string()
     }
+}
+
+fn gallery_data_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("AuraGallery")))
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|base| std::path::PathBuf::from(base).join("AuraGallery"))
+        })
+        .unwrap_or_else(|| std::env::temp_dir().join("AuraGallery"))
+}
+
+fn thumb_path(id: &str) -> std::path::PathBuf {
+    gallery_data_dir().join("thumbs").join(format!("{id}.jpg"))
+}
+
+fn cache_path(item: &Wallpaper) -> std::path::PathBuf {
+    gallery_data_dir()
+        .join("cache")
+        .join(format!("{}.{}", item.id(), item.extension()))
 }
 
 fn favorites_path() -> Option<std::path::PathBuf> {

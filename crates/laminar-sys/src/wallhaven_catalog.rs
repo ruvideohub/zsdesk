@@ -161,6 +161,69 @@ pub fn download(item: &Wallpaper) -> Result<std::path::PathBuf,String> {
     save_image(&std::path::PathBuf::from(base).join("AuraUI").join("Wallhaven"),item,&response.body)
 }
 
+/// Download the original image into `dest` in Range chunks, reporting bytes received so far.
+/// An existing non-empty `dest` is reused. Call on a worker thread.
+pub fn fetch_original(
+    item: &Wallpaper,
+    dest: &std::path::Path,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<std::path::PathBuf, String> {
+    if let Ok(meta) = std::fs::metadata(dest) {
+        if meta.is_file() && meta.len() > 0 {
+            on_progress(meta.len());
+            return Ok(dest.to_path_buf());
+        }
+    }
+    let url = item.image_url();
+    const CHUNK: u64 = 4 * 1024 * 1024;
+    let mut body: Vec<u8> = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let range = format!("bytes={offset}-{}", offset + CHUNK - 1);
+        let response = crate::http::get_no_redirect(&url, &[("Range", range.as_str())])?;
+        match response.status {
+            206 | 200 => {
+                let n = response.body.len() as u64;
+                body.extend_from_slice(&response.body);
+                offset += n;
+                on_progress(offset);
+                if response.status == 200 || n < CHUNK || n == 0 {
+                    break;
+                }
+                if item.file_size > 0 && offset >= item.file_size {
+                    break;
+                }
+            }
+            416 => break,
+            status => return Err(format!("Wallhaven image returned HTTP {status}")),
+        }
+        if body.len() > 64 * 1024 * 1024 {
+            return Err("Image is too large".into());
+        }
+    }
+    if !valid_image_signature(&body, &item.extension) {
+        return Err("Not a valid image download".into());
+    }
+    let parent = dest.parent().ok_or("Cannot resolve cache folder")?;
+    std::fs::create_dir_all(parent).map_err(|_| "Cannot create cache folder")?;
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = parent.join(format!(".{name}.part"));
+    std::fs::write(&tmp, &body).map_err(|_| "Cannot write cache file")?;
+    if let Err(error) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Cannot publish cache file: {error}"));
+    }
+    Ok(dest.to_path_buf())
+}
+
+/// Publish an already-downloaded original from the cache into the Wallhaven folder.
+/// Call on a worker thread. Never overwrites a valid existing file.
+pub fn import_cached(item: &Wallpaper, cache: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let body = std::fs::read(cache).map_err(|_| "Cannot read cached wallpaper")?;
+    let base = std::env::var_os("LOCALAPPDATA").ok_or("No local application folder")?;
+    save_image(&std::path::PathBuf::from(base).join("AuraUI").join("Wallhaven"), item, &body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
