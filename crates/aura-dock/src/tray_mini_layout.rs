@@ -2,6 +2,7 @@
 pub const MAX_ICONS: usize = 7;
 pub const SLOT: f32 = 26.0;
 pub const CONTROL: f32 = 52.0;
+pub const BATTERY: f32 = 26.0;
 pub const LANGUAGE: f32 = 38.0;
 pub const CLOCK: f32 = 82.0;
 pub const PAD: f32 = 5.0;
@@ -10,15 +11,73 @@ pub const HEIGHT: f32 = 36.0;
 pub fn icon_capacity(monitor_width: i32, scale: f32) -> usize {
     let logical = (monitor_width.max(1) as f32 / scale.max(0.25)) - 16.0;
     // Reserve the control button, chevron, padding, and a margin for rounding.
-    (((logical - CONTROL - LANGUAGE - CLOCK - SLOT - 2.0 * PAD - 2.0) / SLOT)
+    (((logical - CONTROL - BATTERY - LANGUAGE - CLOCK - SLOT - 2.0 * PAD - 2.0) / SLOT)
         .floor()
         .max(0.0) as usize)
         .min(MAX_ICONS)
 }
-pub fn width(count: usize, overflow: bool, scale: f32) -> i32 {
-    ((2.0 * PAD + CONTROL + LANGUAGE + CLOCK + (count + usize::from(overflow)) as f32 * SLOT)
+pub fn width(count: usize, overflow: bool, battery: bool, scale: f32) -> i32 {
+    ((2.0 * PAD
+        + CONTROL
+        + LANGUAGE
+        + CLOCK
+        + f32::from(u8::from(battery)) * BATTERY
+        + (count + usize::from(overflow)) as f32 * SLOT)
         * scale)
         .ceil() as i32
+}
+
+/// Glyphs represent reported levels only, never a guessed connection or volume.
+pub fn wifi_glyph(quality: Option<u8>) -> &'static str {
+    match quality {
+        Some(0..=33) => "\u{E872}",
+        Some(34..=66) => "\u{E873}",
+        Some(_) => "\u{E874}",
+        None => "?",
+    }
+}
+pub fn volume_glyph(volume: Option<f32>, muted: Option<bool>) -> &'static str {
+    match (volume, muted) {
+        (_, Some(true)) => "\u{E74F}",
+        (Some(v), Some(false)) if v.is_finite() && v <= 0.0 => "\u{E992}",
+        (Some(v), Some(false)) if v.is_finite() && v <= 0.33 => "\u{E993}",
+        (Some(v), Some(false)) if v.is_finite() && v <= 0.66 => "\u{E994}",
+        (Some(v), Some(false)) if v.is_finite() => "\u{E995}",
+        _ => "?",
+    }
+}
+pub fn battery_glyph(percent: u8, charging: bool) -> String {
+    let level = (percent.min(100) as u32 / 10).min(9);
+    let base = if charging { 0xE85A } else { 0xE850 };
+    char::from_u32(base + level).unwrap_or('?').to_string()
+}
+
+/// Coalesce wheel input while the single service worker is busy. At most one
+/// adjustment can be in its queue; accumulated input is bounded to 100%.
+#[derive(Default)]
+pub struct VolumeWheel {
+    remainder: i32,
+    pending: i32,
+    in_flight: bool,
+}
+impl VolumeWheel {
+    pub fn push(&mut self, delta: i16) -> Option<i32> {
+        self.remainder += i32::from(delta);
+        self.pending = (self.pending + self.remainder / 120).clamp(-50, 50);
+        self.remainder %= 120;
+        self.next()
+    }
+    pub fn complete(&mut self) -> Option<i32> {
+        self.in_flight = false;
+        self.next()
+    }
+    fn next(&mut self) -> Option<i32> {
+        if self.in_flight || self.pending == 0 {
+            return None;
+        }
+        self.in_flight = true;
+        Some(std::mem::take(&mut self.pending))
+    }
 }
 
 /// Some input methods use temporary identifiers that cannot safely be mapped to a language.
@@ -89,6 +148,33 @@ mod tests {
         assert_eq!(language_label("рyс"), None);
     }
     #[test]
+    fn status_glyphs_follow_real_values() {
+        assert_eq!(wifi_glyph(None), "?");
+        assert_ne!(wifi_glyph(Some(10)), wifi_glyph(Some(90)));
+        assert_eq!(volume_glyph(None, None), "?");
+        assert_eq!(volume_glyph(Some(0.8), Some(true)), "\u{E74F}");
+        assert_ne!(
+            volume_glyph(Some(0.1), Some(false)),
+            volume_glyph(Some(0.9), Some(false))
+        );
+        assert_eq!(volume_glyph(Some(f32::NAN), Some(false)), "?");
+        assert_ne!(battery_glyph(20, false), battery_glyph(90, false));
+        assert_ne!(battery_glyph(20, true), battery_glyph(20, false));
+    }
+    #[test]
+    fn wheel_coalesces_and_bounds_queued_work() {
+        let mut w = VolumeWheel::default();
+        assert_eq!(w.push(60), None);
+        assert_eq!(w.push(60), Some(1));
+        for _ in 0..100 {
+            assert_eq!(w.push(120), None);
+        }
+        assert_eq!(w.complete(), Some(50));
+        assert_eq!(w.complete(), None);
+        assert_eq!(w.push(-120), Some(-1));
+        assert_eq!(w.complete(), None);
+    }
+    #[test]
     fn cycles_installed_layouts_without_switching_a_single_one() {
         assert_eq!(next_layout(&[], 1), None);
         assert_eq!(next_layout(&[1], 1), None);
@@ -109,8 +195,10 @@ mod tests {
             for w in [200, 320, 800, 1920] {
                 let count = icon_capacity(w, scale);
                 assert!(count <= MAX_ICONS);
-                if w as f32 >= (CONTROL + LANGUAGE + CLOCK + SLOT + 2.0 * PAD + 16.0) * scale {
-                    assert!(width(count, true, scale) <= w - (16.0 * scale) as i32);
+                if w as f32
+                    >= (CONTROL + BATTERY + LANGUAGE + CLOCK + SLOT + 2.0 * PAD + 16.0) * scale
+                {
+                    assert!(width(count, true, true, scale) <= w - (16.0 * scale) as i32);
                 }
             }
         }

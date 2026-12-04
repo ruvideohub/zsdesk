@@ -12,7 +12,9 @@ use windows::UI::Composition::{CompositionBrush, Compositor, ContainerVisual, Sh
 pub enum Hit {
     Icon(u64),
     Overflow,
-    Control,
+    Network,
+    Volume,
+    Battery,
     Language,
     Clock,
 }
@@ -21,6 +23,7 @@ pub enum Hit {
 pub struct Status {
     pub network: &'static str,
     pub volume: &'static str,
+    pub battery: Option<(u8, bool)>,
     pub language: String,
     pub time: String,
     pub date: String,
@@ -40,6 +43,8 @@ pub struct MiniTray {
     scale: f32,
     last_request: Instant,
     waiting: bool,
+    battery_present: bool,
+    volume_wheel: layout::VolumeWheel,
     pub ready: bool,
 }
 impl MiniTray {
@@ -58,6 +63,8 @@ impl MiniTray {
             scale: 1.0,
             last_request: Instant::now() - Duration::from_secs(20),
             waiting: false,
+            battery_present: false,
+            volume_wheel: layout::VolumeWheel::default(),
             ready: false,
         })
     }
@@ -173,6 +180,15 @@ impl MiniTray {
         self.waiting = true;
         true
     }
+    pub fn battery_layout_differs(&self, present: bool) -> bool {
+        self.battery_present != present
+    }
+    pub fn wheel(&mut self, delta: i16) -> Option<i32> {
+        self.volume_wheel.push(delta)
+    }
+    pub fn wheel_done(&mut self) -> Option<i32> {
+        self.volume_wheel.complete()
+    }
     pub fn control_received(&mut self) {
         self.waiting = false;
         self.ready = true;
@@ -206,6 +222,26 @@ impl MiniTray {
             let cell = layout::CONTROL * s / 2.0;
             v.SetOffset(ui::v3(
                 i as f32 * cell + (cell - w) / 2.0,
+                (h - gh) / 2.0,
+                0.0,
+            ))?;
+            group.Children()?.InsertAtTop(&v)?;
+        }
+        if let Some((percent, charging)) = status.battery {
+            let glyph = layout::battery_glyph(percent, charging);
+            let (v, w, gh) = ui::text(
+                c,
+                gfx,
+                &glyph,
+                &TextStyle {
+                    icons: true,
+                    px: 14.0 * s,
+                    color: ui::theme::text(),
+                    ..Default::default()
+                },
+            )?;
+            v.SetOffset(ui::v3(
+                layout::CONTROL * s + (layout::BATTERY * s - w) / 2.0,
                 (h - gh) / 2.0,
                 0.0,
             ))?;
@@ -282,9 +318,10 @@ impl MiniTray {
         // On very narrow/scaled monitors shrink the complete strip rather than
         // clipping the clock or chevron outside its actual window bounds.
         let available = (screen.right - screen.left).max(1) as f32;
-        let logical = layout::width(icons.len(), overflow, 1.0) as f32;
+        let has_battery = status.battery.is_some();
+        let logical = layout::width(icons.len(), overflow, has_battery, 1.0) as f32;
         let s = scale.max(0.25).min(available / (logical + 16.0));
-        let width = layout::width(icons.len(), overflow, s).min(available as i32);
+        let width = layout::width(icons.len(), overflow, has_battery, s).min(available as i32);
         let height = (layout::HEIGHT * s).ceil() as i32;
         let margin = (8.0 * s).round() as i32;
         let right = (screen.right - margin).max(screen.left + width);
@@ -361,13 +398,32 @@ impl MiniTray {
         language.SetOffset(ui::v3(x, 0.0, 0.0))?;
         root.Children()?.InsertAtTop(&language)?;
         x += layout::LANGUAGE * s;
-        let cw = layout::CONTROL * s;
-        self.cells.push((rect(x, 0.0, cw, h), Hit::Control));
-        let (bg, _, _) = ui::rounded(c, cw, h - 4.0 * s, 7.0 * s, ui::theme::fill_2())?;
-        bg.SetOffset(ui::v3(x, 2.0 * s, 0.0))?;
-        bg.SetOpacity(0.0)?;
-        root.Children()?.InsertAtTop(&bg)?;
-        self.highlights.push((Hit::Control, bg));
+        let cw = layout::CONTROL * s
+            + if has_battery {
+                layout::BATTERY * s
+            } else {
+                0.0
+            };
+        for (i, hit) in [Hit::Network, Hit::Volume].into_iter().enumerate() {
+            let cell = layout::CONTROL * s / 2.0;
+            let left = x + i as f32 * cell;
+            self.cells.push((rect(left, 0.0, cell, h), hit));
+            let (bg, _, _) = ui::rounded(c, cell, h - 4.0 * s, 7.0 * s, ui::theme::fill_2())?;
+            bg.SetOffset(ui::v3(left, 2.0 * s, 0.0))?;
+            bg.SetOpacity(0.0)?;
+            root.Children()?.InsertAtTop(&bg)?;
+            self.highlights.push((hit, bg));
+        }
+        if has_battery {
+            let left = x + layout::CONTROL * s;
+            let cell = layout::BATTERY * s;
+            self.cells.push((rect(left, 0.0, cell, h), Hit::Battery));
+            let (bg, _, _) = ui::rounded(c, cell, h - 4.0 * s, 7.0 * s, ui::theme::fill_2())?;
+            bg.SetOffset(ui::v3(left, 2.0 * s, 0.0))?;
+            bg.SetOpacity(0.0)?;
+            root.Children()?.InsertAtTop(&bg)?;
+            self.highlights.push((Hit::Battery, bg));
+        }
         let group = c.CreateContainerVisual()?;
         group.SetSize(ui::v2(cw, h))?;
         group.SetOffset(ui::v3(x, 0.0, 0.0))?;
@@ -384,6 +440,7 @@ impl MiniTray {
         clock.SetSize(ui::v2(tw, h))?;
         clock.SetOffset(ui::v3(x, 0.0, 0.0))?;
         root.Children()?.InsertAtTop(&clock)?;
+        self.battery_present = has_battery;
         self.status_group = Some(group);
         self.language_group = Some(language);
         self.clock_group = Some(clock);

@@ -3140,8 +3140,17 @@ impl Dock {
                                     trace!("input language switch request not sent");
                                 }
                             },
-                            Hit::Control | Hit::Clock => self.toggle_control_center(),
+                            Hit::Network | Hit::Volume | Hit::Battery | Hit::Clock => self.toggle_control_center(),
                         }
+                    }
+                }
+                WM_MOUSEWHEEL => {
+                    // Wheel lParam is in screen coordinates, unlike mouse button messages.
+                    let bounds = self.mini_tray.bounds();
+                    let hit = self.mini_tray.at(x - bounds.left as f32, y - bounds.top as f32);
+                    if hit == Some(Hit::Volume) {
+                        let delta = ((wp.0 >> 16) & 0xffff) as u16 as i16;
+                        if let Some(steps) = self.mini_tray.wheel(delta) { self.services.send(Req::AdjustVolume(steps)); }
                     }
                 }
                 WM_RBUTTONUP => {
@@ -3867,30 +3876,33 @@ impl Dock {
         } else {
             String::new()
         };
-        // The adapter API returns an empty list on errors too. It does not establish
-        // internet connectivity or Wi-Fi signal strength, so do not pretend it does.
+        // Empty adapters can also mean an API error; signal quality comes from
+        // the connected WLAN interface and does not imply internet access.
         let network = if !self.mini_tray.ready {
             "?"
         } else if self.control.links.iter().any(|(wifi, _)| *wifi) {
-            "\u{E701}"
+            crate::tray_mini_layout::wifi_glyph(self.control.wifi_signal)
         } else if self.control.links.iter().any(|(wifi, _)| !*wifi) {
             "\u{E839}"
         } else {
             "?"
         };
-        let volume = match (self.control.muted, self.control.volume) {
-            (Some(true), _) | (Some(false), Some(0.0)) => "\u{E74F}",
-            (Some(false), Some(_)) => "\u{E767}",
-            _ => "?",
-        };
+        let volume = crate::tray_mini_layout::volume_glyph(self.control.volume, self.control.muted);
         let language = crate::tray_mini::foreground_language().unwrap_or_else(|| "?".into());
-        crate::tray_mini::Status { network, volume, language, time, date }
+        crate::tray_mini::Status { network, volume, battery: self.control.battery, language, time, date }
     }
 
     fn mini_status_tick(&mut self) {
         if !self.mini_tray.visible { return; }
         if self.mini_tray.should_poll() { self.services.send(Req::Control); }
         let status = self.mini_status();
+        if self.mini_tray.battery_layout_differs(status.battery.is_some()) {
+            // Do not replace hit targets while the user is pressing, dragging or using a popup.
+            if self.mini_press.is_none() && self.tray_drag.is_none() && !self.tray_popup.open && !self.control_center.open {
+                self.refresh_mini_tray();
+            }
+            return;
+        }
         if let Err(error) = self.mini_tray.update_status(&self.compositor, &self.gfx, status) {
             trace!("mini status failed: {error:?}");
         }
@@ -4785,6 +4797,12 @@ impl Dock {
                     if sample {
                         self.control.wifi = Some(true);
                     }
+                    live = true;
+                }
+                Reply::VolumeAdjusted(volume, muted) => {
+                    self.control.volume = volume;
+                    self.control.muted = muted;
+                    if let Some(steps) = self.mini_tray.wheel_done() { self.services.send(Req::AdjustVolume(steps)); }
                     live = true;
                 }
                 Reply::AudioResult(ok) => {

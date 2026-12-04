@@ -41,6 +41,8 @@ pub enum Req {
     Stats,
     Weather(f32, f32),
     SetVolume(f32),
+    /// Relative wheel adjustment; read the current endpoint when applied, not a stale UI value.
+    AdjustVolume(i32),
     SetMuted(bool),
     /// Set the microphone level (0..1); it also unmutes when raised above zero.
     SetMicVolume(f32),
@@ -81,6 +83,9 @@ pub struct ControlState {
     pub links: Vec<(bool, String)>,
     /// SSID of the Wi-Fi network the machine is on (readable without the Location permission).
     pub ssid: Option<String>,
+    pub wifi_signal: Option<u8>,
+    /// Battery percentage and charging state; absent when unavailable or not present.
+    pub battery: Option<(u8, bool)>,
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
     pub dark: bool,
@@ -92,6 +97,7 @@ pub enum Reply {
     Files(u64, String, Vec<FileHit>),
     Control(ControlState),
     AudioResult(bool),
+    VolumeAdjusted(Option<f32>, Option<bool>),
     /// Visible networks, or the Windows error code (5: Location access is off).
     Wifi(Result<Vec<laminar_sys::radios::WifiNetwork>, u32>),
     Stats(Stats),
@@ -152,6 +158,12 @@ impl Services {
 }
 
 fn control_state() -> ControlState {
+    let connection = laminar_sys::radios::wifi_current();
+    let battery = laminar_sys::connectors::local::battery().ok().and_then(|b| {
+        let percent = b.value?;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) { return None; }
+        Some((percent.round() as u8, b.extra.get("charging").map(|s| s == "true").unwrap_or(false)))
+    });
     ControlState {
         volume: laminar_sys::audio::master_volume(),
         muted: laminar_sys::audio::is_muted(),
@@ -160,7 +172,9 @@ fn control_state() -> ControlState {
         audio_inputs: laminar_sys::audio::input_devices(),
         audio_switch_failed: false,
         links: laminar_sys::radios::connected_links(),
-        ssid: laminar_sys::radios::wifi_current().map(|(ssid, _)| ssid),
+        ssid: connection.as_ref().map(|(ssid, _)| ssid.clone()),
+        wifi_signal: connection.map(|(_, quality)| quality),
+        battery,
         wifi: laminar_sys::radios::wifi_on(),
         bluetooth: laminar_sys::radios::bluetooth_on(),
         dark: laminar_sys::theme::apps_use_dark(),
@@ -206,6 +220,13 @@ fn worker(rx: Receiver<Req>, out: Arc<Mutex<Vec<Reply>>>, hwnd: isize) {
                     }
                     // Don't enumerate networks and media on every slider movement.
                     if !ok { post(Reply::Control(control_state())); }
+                }
+                Req::AdjustVolume(steps) => {
+                    if let Some(current) = laminar_sys::audio::master_volume() {
+                        let next = (current + steps as f32 * 0.02).clamp(0.0, 1.0);
+                        let _ = laminar_sys::audio::set_master_volume(next);
+                    }
+                    post(Reply::VolumeAdjusted(laminar_sys::audio::master_volume(), laminar_sys::audio::is_muted()));
                 }
                 Req::SetMuted(m) => {
                     laminar_sys::audio::set_muted(m);
