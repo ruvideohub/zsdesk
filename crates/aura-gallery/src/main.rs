@@ -1,0 +1,1063 @@
+//! AuraGallery — standalone Wallhaven wallpaper browser built on GPUI Kit.
+//!
+//! Three-pane layout: filter sidebar, card grid, detail panel. Network work
+//! runs on the background executor; the UI thread only renders state.
+
+use std::collections::HashSet;
+
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::*;
+use laminar_sys::wallhaven_catalog as wh;
+use wh::{Category, Order, Ratio, Resolution, Wallpaper};
+
+// ---- palette ------------------------------------------------------------
+const PAGE: u32 = 0x16171f;
+const SIDEBAR: u32 = 0x1d1e28;
+const CARD: u32 = 0x242531;
+const CARD_ALT: u32 = 0x2c2d3c;
+const ROW_ACTIVE: u32 = 0x2e3040;
+const HOVER: u32 = 0x262733;
+const BORDER: u32 = 0x3f4152;
+const FG: u32 = 0xf5f5f7;
+const MUTED: u32 = 0xa8a9b5;
+const ACCENT: u32 = 0xff841a;
+const ACCENT_HI: u32 = 0xff9a45;
+const WHITE: u32 = 0xffffff;
+
+const SIDEBAR_W: f32 = 224.0;
+const DETAIL_W: f32 = 300.0;
+const CARD_W: f32 = 208.0;
+const CARD_H: f32 = 117.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sid {
+    NavBrowse,
+    NavFav,
+    NavUploads,
+    NavSettings,
+    CatAll,
+    CatGeneral,
+    CatAnime,
+    CatPeople,
+    PurSfw,
+    PurSketchy,
+    PurNsfw,
+    Res1080,
+    Res1440,
+    Res4k,
+    ResCustom,
+    Ratio169,
+    Ratio219,
+    Ratio1610,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Apply,
+    Download,
+    Favorite,
+    Tags,
+}
+
+struct Gallery {
+    input: Entity<InputState>,
+    _input_subscription: Subscription,
+    ru: bool,
+    category: Category,
+    resolution: Option<Resolution>,
+    ratio: Option<Ratio>,
+    order: Order,
+    page: u32,
+    items: Vec<Wallpaper>,
+    selected: Option<usize>,
+    favorites: HashSet<String>,
+    status: String,
+    status_err: bool,
+    busy: bool,
+    generation: u64,
+}
+
+impl Gallery {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let args: Vec<String> = std::env::args().collect();
+        let ru = !args.iter().any(|a| a == "--en");
+        let placeholder = if ru { "Поиск обоев…" } else { "Search wallpapers…" };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let _input_subscription =
+            cx.subscribe_in(&input, window, |this, _state, event, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.search(1, cx);
+                }
+            });
+        Self {
+            input,
+            _input_subscription,
+            ru,
+            category: Category::All,
+            resolution: None,
+            ratio: None,
+            order: Order::Recent,
+            page: 1,
+            items: Vec::new(),
+            selected: None,
+            favorites: HashSet::new(),
+            status: String::new(),
+            status_err: false,
+            busy: false,
+            generation: 0,
+        }
+    }
+
+    fn set_status(&mut self, text: String, err: bool, cx: &mut Context<Self>) {
+        self.status = text;
+        self.status_err = err;
+        cx.notify();
+    }
+
+    fn search(&mut self, page: u32, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status_err = false;
+        self.status = if self.ru {
+            "Загрузка галереи…".into()
+        } else {
+            "Loading gallery…".into()
+        };
+        self.generation += 1;
+        let gen = self.generation;
+        let query = self.input.read(cx).value().to_string();
+        let category = self.category;
+        let order = self.order;
+        let resolution = self.resolution;
+        let ratio = self.ratio;
+        let ru = self.ru;
+        let fetch = cx.background_executor().spawn(async move {
+            laminar_sys::com_init_sta();
+            wh::search(&query, category, order, page, resolution, ratio)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            this.update(cx, |this, cx| {
+                if this.generation != gen {
+                    return;
+                }
+                this.busy = false;
+                match result {
+                    Ok(items) => {
+                        let n = items.len();
+                        this.page = page;
+                        this.items = items;
+                        this.selected = None;
+                        this.status = if ru {
+                            format!("Страница {page} · {n} результатов")
+                        } else {
+                            format!("Page {page} · {n} results")
+                        };
+                    }
+                    Err(e) => {
+                        this.status = e;
+                        this.status_err = true;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected.and_then(|i| self.items.get(i)).cloned() else {
+            self.set_status(
+                if self.ru {
+                    "Сначала выберите обои".into()
+                } else {
+                    "Select a wallpaper first".into()
+                },
+                false,
+                cx,
+            );
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.set_status(
+            if self.ru {
+                "Подготовка обоев…".into()
+            } else {
+                "Preparing wallpaper…".into()
+            },
+            false,
+            cx,
+        );
+        let ru = self.ru;
+        let task = cx.background_executor().spawn(async move {
+            laminar_sys::com_init_sta();
+            (|| -> Result<(), String> {
+                let path = wh::download(&item)?;
+                if !laminar_sys::connectors::apply_wallpaper(&path.to_string_lossy()) {
+                    return Err(if ru {
+                        "Windows не смог установить обои".into()
+                    } else {
+                        "Windows could not set the wallpaper".into()
+                    });
+                }
+                Ok(())
+            })()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        this.set_status(
+                            if ru { "Обои установлены".into() } else { "Wallpaper applied".into() },
+                            false,
+                            cx,
+                        );
+                    }
+                    Err(e) => this.set_status(e, true, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn download_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected.and_then(|i| self.items.get(i)).cloned() else {
+            self.set_status(
+                if self.ru {
+                    "Сначала выберите обои".into()
+                } else {
+                    "Select a wallpaper first".into()
+                },
+                false,
+                cx,
+            );
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.set_status(
+            if self.ru { "Скачивание…".into() } else { "Downloading…".into() },
+            false,
+            cx,
+        );
+        let ru = self.ru;
+        let task = cx.background_executor().spawn(async move {
+            laminar_sys::com_init_sta();
+            wh::download(&item).map(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(name) => {
+                        let text = if ru {
+                            format!("Сохранено: {name}")
+                        } else {
+                            format!("Saved: {name}")
+                        };
+                        this.set_status(text, false, cx);
+                    }
+                    Err(e) => this.set_status(e, true, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected.and_then(|i| self.items.get(i)) else {
+            self.set_status(
+                if self.ru {
+                    "Сначала выберите обои".into()
+                } else {
+                    "Select a wallpaper first".into()
+                },
+                false,
+                cx,
+            );
+            return;
+        };
+        let key = item.id().to_string();
+        let text = if self.favorites.contains(&key) {
+            self.favorites.remove(&key);
+            if self.ru {
+                "Убрано из избранного"
+            } else {
+                "Removed from favorites"
+            }
+        } else {
+            self.favorites.insert(key);
+            if self.ru {
+                "Добавлено в избранное"
+            } else {
+                "Added to favorites"
+            }
+        };
+        self.set_status(text.into(), false, cx);
+    }
+
+    fn sidebar_row(&mut self, cx: &mut Context<Self>, label: &str, selected: bool, action: Sid) -> impl IntoElement + 'static {
+        let bg = if selected { rgb(ROW_ACTIVE) } else { rgb(SIDEBAR) };
+        let fg = if selected { rgb(FG) } else { rgb(MUTED) };
+        div()
+            .w_full()
+            .h(px(30.))
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(bg)
+            .hover(|style| style.bg(rgb(HOVER)))
+            .text_size(px(13.))
+            .text_color(fg)
+            .cursor_pointer()
+            .child(label.to_string())
+            .id(format!("row-{:?}", action))
+            .on_click(cx.listener(move |this, _, _, cx| this.on_row(action, cx)))
+    }
+
+
+
+    fn on_row(&mut self, row: Sid, cx: &mut Context<Self>) {
+        let ru = self.ru;
+        let mut restart = false;
+        match row {
+            Sid::NavBrowse => {}
+            Sid::NavFav | Sid::NavUploads | Sid::NavSettings => {
+                self.set_status(
+                    if ru {
+                        "Раздел появится позже".into()
+                    } else {
+                        "Coming soon".into()
+                    },
+                    false,
+                    cx,
+                );
+                return;
+            }
+            Sid::CatAll => {
+                self.category = Category::All;
+                restart = true;
+            }
+            Sid::CatGeneral => {
+                self.category = Category::General;
+                restart = true;
+            }
+            Sid::CatAnime => {
+                self.category = Category::Anime;
+                restart = true;
+            }
+            Sid::CatPeople => {
+                self.category = Category::People;
+                restart = true;
+            }
+            Sid::PurSfw => {}
+            Sid::PurSketchy | Sid::PurNsfw => {
+                self.set_status(
+                    if ru {
+                        "Галерея только SFW".into()
+                    } else {
+                        "SFW wallpapers only".into()
+                    },
+                    false,
+                    cx,
+                );
+                return;
+            }
+            Sid::Res1080 => {
+                let v = Resolution::R1920x1080;
+                self.resolution = if self.resolution == Some(v) { None } else { Some(v) };
+                restart = true;
+            }
+            Sid::Res1440 => {
+                let v = Resolution::R2560x1440;
+                self.resolution = if self.resolution == Some(v) { None } else { Some(v) };
+                restart = true;
+            }
+            Sid::Res4k => {
+                let v = Resolution::R3840x2160;
+                self.resolution = if self.resolution == Some(v) { None } else { Some(v) };
+                restart = true;
+            }
+            Sid::ResCustom => {
+                self.resolution = None;
+                restart = true;
+            }
+            Sid::Ratio169 => {
+                let v = Ratio::R16x9;
+                self.ratio = if self.ratio == Some(v) { None } else { Some(v) };
+                restart = true;
+            }
+            Sid::Ratio219 => {
+                let v = Ratio::R21x9;
+                self.ratio = if self.ratio == Some(v) { None } else { Some(v) };
+                restart = true;
+            }
+            Sid::Ratio1610 => {
+                let v = Ratio::R16x10;
+                self.ratio = if self.ratio == Some(v) { None } else { Some(v) };
+                restart = true;
+            }
+        }
+        if restart {
+            self.search(1, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn sort_pill(&mut self, cx: &mut Context<Self>, label: &str, order: Order) -> impl IntoElement + 'static {
+        let active = self.order == order;
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(if active { rgb(ACCENT) } else { rgb(BORDER) })
+            .bg(if active { rgb(CARD_ALT) } else { rgb(CARD) })
+            .text_size(px(11.))
+            .text_color(if active { rgb(FG) } else { rgb(MUTED) })
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(HOVER)))
+            .child(label.to_string())
+            .id(format!("sort-{:?}", order))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.order = order;
+                this.search(1, cx);
+            }))
+    }
+
+    fn action_button(&self, cx: &mut Context<Self>, label: &str, kind: Act, primary: bool) -> impl IntoElement + 'static {
+        let enabled = !matches!(kind, Act::Tags);
+        let bg = if !enabled {
+            rgb(CARD)
+        } else if primary {
+            rgb(ACCENT)
+        } else {
+            rgb(CARD_ALT)
+        };
+        let border = if primary && enabled { rgb(ACCENT_HI) } else { rgb(BORDER) };
+        let fg = if !enabled {
+            rgb(MUTED)
+        } else if primary {
+            rgb(WHITE)
+        } else {
+            rgb(FG)
+        };
+        let base = div()
+            .w_full()
+            .h(px(38.))
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .text_size(px(13.))
+            .text_color(fg)
+            .child(label.to_string());
+        let base = if enabled {
+            base.cursor_pointer()
+                .hover(|style| style.bg(rgb(if primary { ACCENT_HI } else { HOVER })))
+        } else {
+            base
+        };
+        let el = base.id(format!("act-{:?}", kind));
+        if enabled {
+            el.on_click(cx.listener(move |this, _, _, cx| match kind {
+                Act::Apply => this.apply_wallpaper(cx),
+                Act::Download => this.download_wallpaper(cx),
+                Act::Favorite => this.toggle_favorite(cx),
+                Act::Tags => {}
+            }))
+        } else {
+            el
+        }
+    }
+
+    fn meta_row(label: &str, value: &str) -> impl IntoElement {
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(12.))
+            .child(div().text_color(rgb(MUTED)).child(label.to_string()))
+            .child(div().text_color(rgb(FG)).child(value.to_string()))
+    }
+
+    fn card(&mut self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let item = self.items[index].clone();
+        let item = &item;
+        let selected = self.selected == Some(index);
+        let fav = self.favorites.contains(item.id());
+        let url = item.thumbnail_url();
+        let cat = category_label(item.category.as_str(), self.ru);
+        let views = fmt_views(item.views);
+
+        let image = div()
+            .relative()
+            .w(px(CARD_W))
+            .h(px(CARD_H))
+            .rounded_lg()
+            .overflow_hidden()
+            .border_1()
+            .border_color(if selected { rgb(ACCENT) } else { rgb(BORDER) })
+            .child(
+                img(url)
+                    .id(format!("thumb-{}", item.id()))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(
+                // category chip, top-left
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .left(px(8.))
+                    .px_2()
+                    .py(px(1.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 0.0, 0.62))
+                    .text_size(px(10.))
+                    .text_color(rgb(WHITE))
+                    .child(cat),
+            )
+            .child(
+                // meta strip, bottom
+                div()
+                    .absolute()
+                    .bottom(px(0.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .h(px(26.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .bg(hsla(0.0, 0.0, 0.0, 0.55))
+                    .text_size(px(10.))
+                    .text_color(rgb(WHITE))
+                    .child(div().child(format!("{}×{}", item.width, item.height)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(Icon::new(IconName::Eye).xsmall())
+                            .child(views),
+                    )
+                    .child(
+                        Icon::new(if fav { IconName::Heart } else { IconName::HeartOff })
+                            .xsmall()
+                            .text_color(if fav { rgb(ACCENT) } else { rgb(WHITE) }),
+                    ),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .cursor_pointer()
+            .child(image)
+            .child(
+                div()
+                    .w(px(CARD_W))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.))
+                    .text_color(if selected { rgb(FG) } else { rgb(MUTED) })
+                    .child(item.id().to_uppercase())
+                    .child(if fav {
+                        Icon::new(IconName::Heart).xsmall().text_color(rgb(ACCENT))
+                    } else {
+                        Icon::new(IconName::HeartOff).xsmall().text_color(rgb(MUTED))
+                    }),
+            )
+            .id(format!("card-{index}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = Some(index);
+                cx.notify();
+            }))
+    }
+
+    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cat_all = self.category == Category::All;
+        let cat_general = self.category == Category::General;
+        let cat_anime = self.category == Category::Anime;
+        let cat_people = self.category == Category::People;
+        let res1080 = self.resolution == Some(Resolution::R1920x1080);
+        let res1440 = self.resolution == Some(Resolution::R2560x1440);
+        let res4k = self.resolution == Some(Resolution::R3840x2160);
+        let r169 = self.ratio == Some(Ratio::R16x9);
+        let r219 = self.ratio == Some(Ratio::R21x9);
+        let r1610 = self.ratio == Some(Ratio::R16x10);
+        let ru = self.ru;
+
+        div()
+            .w(px(SIDEBAR_W))
+            .flex_shrink_0()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_4()
+            .bg(rgb(SIDEBAR))
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(section_title(if ru { "НАВИГАЦИЯ" } else { "NAVIGATION" }))
+            .child(self.sidebar_row(cx, &nav(ru, "Обзор"), true, Sid::NavBrowse))
+            .child(self.sidebar_row(cx, &nav(ru, "Избранное"), false, Sid::NavFav))
+            .child(self.sidebar_row(cx, &nav(ru, "Загрузки"), false, Sid::NavUploads))
+            .child(self.sidebar_row(cx, &nav(ru, "Настройки"), false, Sid::NavSettings))
+            .child(section_title(if ru { "КАТЕГОРИИ" } else { "CATEGORIES" }))
+            .child(self.sidebar_row(cx, &catl(ru, "Все"), cat_all, Sid::CatAll))
+            .child(self.sidebar_row(cx, &catl(ru, "Общие"), cat_general, Sid::CatGeneral))
+            .child(self.sidebar_row(cx, &catl(ru, "Аниме"), cat_anime, Sid::CatAnime))
+            .child(self.sidebar_row(cx, &catl(ru, "Люди"), cat_people, Sid::CatPeople))
+            .child(section_title(if ru { "ФИЛЬТР" } else { "PURITY" }))
+            .child(self.sidebar_row(cx, "SFW", true, Sid::PurSfw))
+            .child(self.sidebar_row(cx, "Sketchy", false, Sid::PurSketchy))
+            .child(self.sidebar_row(cx, "NSFW", false, Sid::PurNsfw))
+            .child(section_title(if ru { "РАЗРЕШЕНИЕ" } else { "RESOLUTION" }))
+            .child(self.sidebar_row(cx, "1920 × 1080", res1080, Sid::Res1080))
+            .child(self.sidebar_row(cx, "2560 × 1440", res1440, Sid::Res1440))
+            .child(self.sidebar_row(cx, "3840 × 2160 (4K)", res4k, Sid::Res4k))
+            .child(self.sidebar_row(
+                cx,
+                if ru { "Пользовательское" } else { "Custom" },
+                false,
+                Sid::ResCustom,
+            ))
+            .child(section_title(if ru { "СООТНОШЕНИЕ СТОРОН" } else { "ASPECT RATIO" }))
+            .child(self.sidebar_row(cx, "16:9", r169, Sid::Ratio169))
+            .child(self.sidebar_row(cx, "21:9", r219, Sid::Ratio219))
+            .child(self.sidebar_row(cx, "16:10", r1610, Sid::Ratio1610))
+    }
+
+    fn render_center(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ru = self.ru;
+        let page = self.page;
+        let status = self.status.clone();
+        let status_err = self.status_err;
+        let n = self.items.len();
+        let count = self.items.len();
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .pt_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(220.))
+                    .h(px(36.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(CARD))
+                    .child(Icon::new(IconName::Search).small().text_color(rgb(MUTED)))
+                    .child(Input::new(&self.input).appearance(false).flex_1()),
+            )
+            .child(self.sort_pill(cx, if ru { "По дате" } else { "Date" }, Order::Recent))
+            .child(self.sort_pill(cx, if ru { "Просмотры" } else { "Views" }, Order::Views))
+            .child(self.sort_pill(cx, if ru { "Избранное" } else { "Top" }, Order::Favorites))
+            .child(self.sort_pill(cx, if ru { "Случайно" } else { "Random" }, Order::Random));
+
+        let status_line = div()
+            .w_full()
+            .px_4()
+            .pt_1()
+            .pb_2()
+            .text_size(px(11.))
+            .text_color(if status_err { rgb(ACCENT) } else { rgb(MUTED) })
+            .child(if status.is_empty() {
+                if ru {
+                    format!("{n} результатов")
+                } else {
+                    format!("{n} results")
+                }
+            } else {
+                status
+            });
+
+        let grid = div()
+            .id("grid")
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .px_4()
+            .pb_4()
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .content_start()
+                    .gap(px(16.))
+                    .children((0..count).map(|i| self.card(i, cx))),
+            );
+
+        let footer = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .child(self.nav_button(cx, if ru { "Назад" } else { "Back" }, page > 1, true))
+            .child(self.nav_button(cx, if ru { "Далее" } else { "Next" }, true, false));
+
+        let _ = window;
+        v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .size_full()
+            .child(header)
+            .child(status_line)
+            .child(grid)
+            .child(footer)
+    }
+
+    fn nav_button(&mut self, cx: &mut Context<Self>, label: &str, enabled: bool, back: bool) -> impl IntoElement + 'static {
+        let base = div()
+            .px_4()
+            .py(px(7.))
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(CARD))
+            .text_size(px(12.))
+            .text_color(if enabled { rgb(FG) } else { rgb(MUTED) })
+            .child(label.to_string());
+        let base = if enabled {
+            base.cursor_pointer().hover(|style| style.bg(rgb(HOVER)))
+        } else {
+            base
+        };
+        let el = base.id(format!("nav-{}", if back { "prev" } else { "next" }));
+        if enabled {
+            el.on_click(cx.listener(move |this, _, _, cx| {
+                if back {
+                    if this.page > 1 {
+                        let p = this.page - 1;
+                        this.search(p, cx);
+                    }
+                } else {
+                    let p = this.page + 1;
+                    this.search(p, cx);
+                }
+            }))
+        } else {
+            el
+        }
+    }
+
+    fn render_detail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ru = self.ru;
+        let selected = self.selected.and_then(|i| self.items.get(i));
+        let panel = div()
+            .w(px(DETAIL_W))
+            .flex_shrink_0()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .px_4()
+            .py_4()
+            .bg(rgb(CARD))
+            .border_l_1()
+            .border_color(rgb(BORDER));
+
+        let preview = match selected {
+            Some(item) => div()
+                .w_full()
+                .h(px(150.))
+                .rounded_lg()
+                .overflow_hidden()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    img(item.thumbnail_url())
+                        .id(format!("preview-{}", item.id()))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                ),
+            None => div()
+                .w_full()
+                .h(px(150.))
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(CARD_ALT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .child(if ru { "Выберите обои" } else { "Select a wallpaper" }),
+        };
+
+        let title = div()
+            .text_size(px(20.))
+            .text_color(rgb(FG))
+            .child(selected.map(|i| i.id().to_uppercase()).unwrap_or_else(|| "—".into()));
+
+        let meta = div().w_full().flex().flex_col().gap(px(2.)).children(match selected {
+            Some(item) => vec![
+                Self::meta_row(
+                    if ru { "Загрузил" } else { "Uploader" },
+                    if item.uploader.is_empty() { "—" } else { &item.uploader },
+                ),
+                Self::meta_row(
+                    if ru { "Разрешение" } else { "Resolution" },
+                    &format!("{} × {}", item.width, item.height),
+                ),
+                Self::meta_row(
+                    if ru { "Соотношение" } else { "Aspect Ratio" },
+                    &aspect_ratio(item.width, item.height),
+                ),
+                Self::meta_row(if ru { "Просмотры" } else { "Views" }, &fmt_views(item.views)),
+                Self::meta_row(
+                    if ru { "В избранном" } else { "Favorites" },
+                    &fmt_views(item.favorites),
+                ),
+                Self::meta_row(if ru { "Размер" } else { "Size" }, &fmt_size(item.file_size)),
+            ],
+            None => vec![],
+        });
+
+        let tags_label = div()
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .child(if ru { "Теги" } else { "Tags" }.to_string());
+        let tags: Vec<String> = selected.map(|i| i.tags.clone()).unwrap_or_default();
+        let tags_row = if tags.is_empty() {
+            div()
+                .w_full()
+                .text_size(px(12.))
+                .text_color(rgb(FG))
+                .child("—")
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(tags.iter().take(8).map(|t| {
+                    div()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(CARD_ALT))
+                        .text_size(px(11.))
+                        .text_color(rgb(FG))
+                        .child(t.clone())
+                }))
+        };
+
+        let fav_active = selected
+            .map(|i| self.favorites.contains(i.id()))
+            .unwrap_or(false);
+        let fav_label = if fav_active {
+            if ru {
+                "В избранном ♥"
+            } else {
+                "In Favorites ♥"
+            }
+        } else if ru {
+            "В избранное"
+        } else {
+            "Add to Favorites"
+        };
+
+        panel
+            .child(preview)
+            .child(title)
+            .child(meta)
+            .child(tags_label)
+            .child(tags_row)
+            .child(div().h(px(6.)))
+            .child(self.action_button(cx, if ru { "Установить обои" } else { "Set as Wallpaper" }, Act::Apply, true))
+            .child(self.action_button(cx, if ru { "Скачать" } else { "Download" }, Act::Download, false))
+            .child(self.action_button(cx, fav_label, Act::Favorite, false))
+            .child(self.action_button(cx, if ru { "Изменить теги" } else { "Edit Tags" }, Act::Tags, false))
+    }
+}
+
+impl Render for Gallery {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .size_full()
+            .bg(rgb(PAGE))
+            .child(self.render_sidebar(cx))
+            .child(self.render_center(window, cx))
+            .child(self.render_detail(cx))
+    }
+}
+
+// ---- helpers ------------------------------------------------------------
+
+fn nav(ru: bool, l: &str) -> String {
+    if ru {
+        l.to_string()
+    } else {
+        match l {
+            "Обзор" => "Browse",
+            "Избранное" => "Favorites",
+            "Загрузки" => "Uploads",
+            _ => "Settings",
+        }
+        .to_string()
+    }
+}
+
+fn catl(ru: bool, l: &str) -> String {
+    if ru {
+        l.to_string()
+    } else {
+        match l {
+            "Все" => "All",
+            "Общие" => "General",
+            "Аниме" => "Anime",
+            _ => "People",
+        }
+        .to_string()
+    }
+}
+
+fn section_title(text: &str) -> impl IntoElement {
+    div()
+        .mt_3()
+        .mb_1()
+        .px_3()
+        .text_size(px(10.))
+        .text_color(rgb(MUTED))
+        .child(text.to_string())
+}
+
+fn category_label(cat: &str, ru: bool) -> &'static str {
+    match cat {
+        "general" => {
+            if ru {
+                "Общие"
+            } else {
+                "General"
+            }
+        }
+        "anime" => {
+            if ru {
+                "Аниме"
+            } else {
+                "Anime"
+            }
+        }
+        "people" => {
+            if ru {
+                "Люди"
+            } else {
+                "People"
+            }
+        }
+        _ => {
+            if ru {
+                "Общие"
+            } else {
+                "General"
+            }
+        }
+    }
+}
+
+fn fmt_views(v: u64) -> String {
+    if v >= 1_000_000 {
+        format!("{:.1}M", v as f64 / 1_000_000.0)
+    } else if v >= 1_000 {
+        format!("{:.1}k", v as f64 / 1_000.0)
+    } else {
+        v.to_string()
+    }
+}
+
+fn fmt_size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1 << 30) as f64)
+    } else if bytes >= 1 << 20 {
+        format!("{:.1} MB", bytes as f64 / (1 << 20) as f64)
+    } else if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes == 0 {
+        "—".into()
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn aspect_ratio(w: u32, h: u32) -> String {
+    let gcd = |mut a: u32, mut b: u32| {
+        while b != 0 {
+            let t = a % b;
+            a = b;
+            b = t;
+        }
+        a
+    };
+    let g = gcd(w.max(1), h.max(1));
+    format!("{}:{}", w / g, h / g)
+}
+
+fn main() {
+    application().with_assets(assets::Assets).run(|cx| {
+        init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1360.), px(780.)),
+                cx,
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Галерея обоев — AuraDock".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        open_window(options, cx, |window, cx| {
+            let entity = cx.new(|cx| Gallery::new(window, cx));
+            entity.update(cx, |this, cx| this.search(1, cx));
+            entity
+        })
+        .expect("Failed to open the gallery window");
+    });
+}

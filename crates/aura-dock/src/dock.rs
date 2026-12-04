@@ -2890,7 +2890,16 @@ impl Dock {
                     }
                 }
             },
-            CMD_WALLPAPER_CATALOG => crate::wallpaper_browser::open(self.hwnd,crate::strings::russian()),
+            CMD_WALLPAPER_CATALOG => {
+                // Preferred: the standalone GPUI gallery next to this exe.
+                let launched = std::env::current_exe().ok()
+                    .and_then(|exe| exe.parent().map(|dir| dir.join("AuraGallery.exe")))
+                    .and_then(|path| std::process::Command::new(&path)
+                        .arg(if crate::strings::russian() {"--ru"} else {"--en"})
+                        .spawn().ok())
+                    .is_some();
+                if !launched { crate::wallpaper_browser::open(self.hwnd,crate::strings::russian()); }
+            }
             CMD_RADIO_LOAD => self.hub.radio_load(),
             CMD_RADIO_BROWSE => self.open_radio_browser(),
             CMD_RADIO_CHOOSE => self.hub.radio_choose(),

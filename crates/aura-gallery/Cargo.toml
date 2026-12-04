@@ -1,0 +1,14 @@
+[package]
+name = "aura-gallery"
+version = "0.3.23"
+edition = "2021"
+license = "MIT"
+rust-version = "1.89"
+
+[[bin]]
+name = "AuraGallery"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.12.0"
+laminar-sys = { path = "../laminar-sys" }
