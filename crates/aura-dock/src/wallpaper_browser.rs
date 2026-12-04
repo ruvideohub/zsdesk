@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance,CLSCTX_INPROC_SERVER};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use laminar_sys::wallhaven_catalog::{self as wallhaven,Wallpaper,Category,Order};
@@ -22,7 +23,8 @@ const CLASS: PCWSTR=w!("AuraDock.WallpaperGallery");
 const SEARCH:usize=101; const CATEGORY:usize=102; const LIST:usize=103;
 const FIND:usize=104; const SOURCE:usize=105; const APPLY:usize=106;
 const RANDOM:usize=107; const PREV:usize=108; const NEXT:usize=109;
-const TW:u32=216; const TH:u32=122;
+const TW:u32=280; const TH:u32=158;
+fn dpi_scale(hwnd:HWND)->f32 { (unsafe{GetDpiForWindow(hwnd)}.max(96) as f32 / 96.0).clamp(1.0, 4.0) }
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
 fn send(h:HWND,m:u32,w:usize,l:isize)->isize{unsafe{SendMessageW(h,m,Some(WPARAM(w)),Some(LPARAM(l))).0}}
 fn text(h:HWND,s:&str){let x=wide(s);unsafe{let _=SetWindowTextW(h,PCWSTR(x.as_ptr()));}}
@@ -31,9 +33,9 @@ fn state(h:HWND)->Option<&'static mut State>{unsafe{(GetWindowLongPtrW(h,GWLP_US
 struct Thumb { pixels:Vec<u8> }
 enum Reply { Search(u64,Result<Vec<Wallpaper>,String>,u32,Order), Thumb(u64,usize,Option<Thumb>), Applied(Result<(),String>) }
 struct State {
-    owner:HWND, search_label:HWND, search:HWND, category_label:HWND, category:HWND,
+    owner:HWND, heading:HWND, subtitle:HWND, search_label:HWND, search:HWND, category_label:HWND, category:HWND,
     list:HWND, find:HWND, source:HWND, apply:HWND, random:HWND, prev:HWND, next:HWND, status:HWND,
-    images:HIMAGELIST, panel:HBRUSH,
+    images:HIMAGELIST, panel:HBRUSH, title_font:HFONT,
     items:Vec<Wallpaper>, page:u32, order:Order, busy:bool, ru:bool, thumb_done:usize, thumb_failed:usize,
     alive:Arc<AtomicBool>, generation:Arc<AtomicU64>, tx:Sender<Reply>, rx:Receiver<Reply>,
 }
@@ -84,7 +86,7 @@ impl State {
         let placeholder:Vec<u8>=pixel.into_iter().cycle().take((TW*TH*4) as usize).collect();
         for (i,item) in self.items.iter().enumerate() {
             let image=bitmap(&placeholder).map(|b|unsafe{let n=ImageList_Add(self.images,b,None);let _=DeleteObject(b.into());n}).unwrap_or(-1);
-            let mut label=wide(&format!("{}  ·  {} × {}",item.id(),item.width,item.height));
+            let mut label=wide(&format!("{} × {}",item.width,item.height));
             let lv=LVITEMW{mask:LVIF_TEXT|LVIF_IMAGE,iItem:i as i32,pszText:PWSTR(label.as_mut_ptr()),iImage:image,..Default::default()};
             let _=send(self.list,LVM_INSERTITEMW,0,&lv as *const _ as isize);
         }
@@ -184,19 +186,30 @@ unsafe extern "system" fn proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT {
         WM_ERASEBKGND=>{let (panel,_,_,_)=PALETTE.with(|v|v.get());if panel!=0 {let mut r=RECT::default();unsafe{let _=GetClientRect(hwnd,&mut r);FillRect(HDC(wp.0 as *mut _),&r,HBRUSH(panel as *mut _));}return LRESULT(1);}LRESULT(0)}
         WM_CTLCOLORSTATIC|WM_CTLCOLOREDIT|WM_CTLCOLORLISTBOX=>{let (panel,bg,fg,_)=PALETTE.with(|v|v.get());if panel!=0 {unsafe{SetTextColor(HDC(wp.0 as *mut _),COLORREF(fg));SetBkColor(HDC(wp.0 as *mut _),COLORREF(bg));}return LRESULT(panel);}unsafe{DefWindowProcW(hwnd,msg,wp,lp)}}
         WM_TIMER=>{let owner=state(hwnd).map(|st|st.owner);if owner.is_some_and(|owner|!unsafe{IsWindow(Some(owner))}.as_bool()){unsafe{let _=DestroyWindow(hwnd);}}else if let Some(st)=state(hwnd){st.poll();}LRESULT(0)}
-        WM_GETMINMAXINFO=>{let p=lp.0 as *mut MINMAXINFO;if !p.is_null(){unsafe{(*p).ptMinTrackSize.x=650;(*p).ptMinTrackSize.y=430;}}LRESULT(0)}
-        WM_SIZE=>{let controls=state(hwnd).map(|s|(s.search_label,s.search,s.find,s.category_label,s.category,s.random,s.list,s.prev,s.next,s.status,s.source,s.apply));
-            if let Some((search_label,search,find,category_label,category,random,list,prev,next,status,source,apply))=controls {
-            let w=(lp.0 as u32&0xffff) as i32;let h=((lp.0 as u32>>16)&0xffff) as i32;unsafe{
-            let _=MoveWindow(search_label,20,14,150,20,true);let _=MoveWindow(search,20,38,(w-400).max(100),28,true);let _=MoveWindow(find,(w-370).max(130),38,95,28,true);
-            let _=MoveWindow(category_label,(w-262).max(230),14,140,20,true);let _=MoveWindow(category,(w-262).max(230),38,152,180,true);let _=MoveWindow(random,(w-100).max(390),38,80,28,true);
-            let _=MoveWindow(list,20,82,(w-40).max(100),(h-165).max(80),true);
-            let y=(h-70).max(210);let _=MoveWindow(prev,20,y,74,30,true);let _=MoveWindow(next,100,y,74,30,true);let _=MoveWindow(status,185,y+5,(w-455).max(100),42,true);
-            let _=MoveWindow(source,(w-260).max(360),y,110,30,true);let _=MoveWindow(apply,(w-140).max(480),y,120,30,true);
+        WM_GETMINMAXINFO=>{let p=lp.0 as *mut MINMAXINFO;if !p.is_null(){let k=dpi_scale(hwnd);unsafe{(*p).ptMinTrackSize.x=(650.0*k) as i32;(*p).ptMinTrackSize.y=(430.0*k) as i32;}}LRESULT(0)}
+        WM_DPICHANGED=>{if lp.0!=0 {let r=unsafe{&*(lp.0 as *const RECT)};unsafe{let _=SetWindowPos(hwnd,None,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE);}}LRESULT(0)}
+        WM_SIZE=>{let controls=state(hwnd).map(|s|(s.heading,s.subtitle,s.search_label,s.search,s.find,s.category_label,s.category,s.random,s.list,s.prev,s.next,s.status,s.source,s.apply));
+            if let Some((heading,subtitle,search_label,search,find,category_label,category,random,list,prev,next,status,source,apply))=controls {
+            let k=dpi_scale(hwnd);let w=((lp.0 as u32&0xffff) as f32/k) as i32;let h=(((lp.0 as u32>>16)&0xffff) as f32/k) as i32;unsafe{
+            let mv=|hwnd,x:i32,y:i32,w:i32,h:i32| {let _=MoveWindow(hwnd,(x as f32*k).round() as i32,(y as f32*k).round() as i32,(w as f32*k).round() as i32,(h as f32*k).round() as i32,true);};
+            // A calm header, a single search/filter row, a spacious gallery, and
+            // separate navigation and action areas. Controls remain native/tabbable.
+            mv(heading,28,20,(w-56).max(100),32);
+            mv(subtitle,29,53,(w-56).max(100),20);
+            mv(search_label,28,88,150,18);
+            mv(category_label,(w-292).max(300),88,140,18);
+            mv(search,28,110,(w-455).max(100),32);
+            mv(find,(w-417).max(150),110,95,32);
+            mv(category,(w-292).max(260),110,160,180);
+            mv(random,(w-120).max(430),110,92,32);
+            mv(list,28,160,(w-56).max(100),(h-250).max(80));
+            let y=(h-72).max(260);mv(prev,28,y,76,34);mv(next,112,y,76,34);
+            mv(status,202,y+7,(w-492).max(50),42);
+            mv(source,(w-270).max(390),y,110,34);mv(apply,(w-150).max(510),y,122,34);
         }}LRESULT(0)}
         WM_CLOSE=>{unsafe{let _=DestroyWindow(hwnd);}LRESULT(0)}
         WM_DESTROY=>{WINDOW.store(0,Ordering::Release);PALETTE.with(|v|v.set((0,0,0,false)));let ptr=unsafe{GetWindowLongPtrW(hwnd,GWLP_USERDATA)} as *mut State;unsafe{
-            SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);if !ptr.is_null(){let st=Box::from_raw(ptr);st.alive.store(false,Ordering::Release);let _=send(st.list,LVM_SETIMAGELIST,LVSIL_NORMAL as usize,0);let _=ImageList_Destroy(Some(st.images));let _=DeleteObject(st.panel.into());drop(st);}PostQuitMessage(0);
+            SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);if !ptr.is_null(){let st=Box::from_raw(ptr);st.alive.store(false,Ordering::Release);let _=send(st.list,LVM_SETIMAGELIST,LVSIL_NORMAL as usize,0);let _=ImageList_Destroy(Some(st.images));let _=DeleteObject(st.panel.into());if !st.title_font.0.is_null(){let _=DeleteObject(st.title_font.into());}drop(st);}PostQuitMessage(0);
         }LRESULT(0)}
         _=>unsafe{DefWindowProcW(hwnd,msg,wp,lp)},
     }
@@ -215,10 +228,12 @@ fn run(owner:HWND,ru:bool){unsafe {
     WINDOW.store(hwnd.0 as isize,Ordering::Release);
     let create=|class:PCWSTR,label:&str,style:WINDOW_STYLE,id:usize|->Option<HWND>{let t=wide(label);let h=CreateWindowExW(WINDOW_EX_STYLE(0),class,PCWSTR(t.as_ptr()),WS_CHILD|WS_VISIBLE|style,0,0,100,25,Some(hwnd),Some(HMENU(id as *mut _)),Some(instance.into()),None).ok()?;let f=GetStockObject(DEFAULT_GUI_FONT);let _=SendMessageW(h,WM_SETFONT,Some(WPARAM(f.0 as usize)),Some(LPARAM(1)));Some(h)};
     macro_rules! control {($class:expr,$label:expr,$style:expr,$id:expr)=>{match create($class,$label,$style,$id){Some(h)=>h,None=>{let _=DestroyWindow(hwnd);return;}}}}
-    let search_label=control!(w!("STATIC"),if ru{"Поиск обоев"}else{"Find wallpapers"},WINDOW_STYLE(0),0);
+    let heading=control!(w!("STATIC"),if ru{"Обои"}else{"Wallpapers"},WINDOW_STYLE(0),0);
+    let subtitle=control!(w!("STATIC"),if ru{"Откройте новую картинку для рабочего стола · Wallhaven"}else{"Find a new look for your desktop · Wallhaven"},WINDOW_STYLE(0),0);
+    let search_label=control!(w!("STATIC"),if ru{"ПОИСК"}else{"SEARCH"},WINDOW_STYLE(0),0);
     let search=control!(w!("EDIT"),"",WS_TABSTOP|WS_BORDER|WINDOW_STYLE(ES_AUTOHSCROLL as u32),SEARCH);
     let find=control!(w!("BUTTON"),if ru{"Найти"}else{"Search"},WS_TABSTOP|WINDOW_STYLE(BS_OWNERDRAW as u32),FIND);
-    let category_label=control!(w!("STATIC"),if ru{"Категория"}else{"Category"},WINDOW_STYLE(0),0);
+    let category_label=control!(w!("STATIC"),if ru{"КАТЕГОРИЯ"}else{"CATEGORY"},WINDOW_STYLE(0),0);
     let category=control!(w!("COMBOBOX"),"",WS_TABSTOP|WS_VSCROLL|WINDOW_STYLE(CBS_DROPDOWNLIST as u32),CATEGORY);
     for s in if ru {["Все","Общие","Аниме","Люди"]}else{["All","General","Anime","People"]}{let t=wide(s);let _=send(category,CB_ADDSTRING,0,t.as_ptr() as isize);}let _=send(category,CB_SETCURSEL,0,0);
     let list=control!(w!("SysListView32"),"",WS_TABSTOP|WS_VSCROLL|WINDOW_STYLE(LVS_ICON|LVS_SINGLESEL|LVS_SHOWSELALWAYS),LIST);
@@ -230,15 +245,22 @@ fn run(owner:HWND,ru:bool){unsafe {
     let images=ImageList_Create(TW as i32,TH as i32,ILC_COLOR32,24,4);if images.0==0{let _=DestroyWindow(hwnd);return;}
     let high=crate::desktop_environment::read(true).high_contrast;
     let rgb=|r:u8,g:u8,b:u8|COLORREF((r as u32)|((g as u32)<<8)|((b as u32)<<16));
-    let (bg,fg)=if high{(COLORREF(GetSysColor(COLOR_WINDOW)),COLORREF(GetSysColor(COLOR_WINDOWTEXT)))}else if crate::ui::theme::light(){(rgb(246,246,250),rgb(28,28,34))}else{(rgb(32,32,40),rgb(245,245,247))};
+    let (bg,fg)=if high{(COLORREF(GetSysColor(COLOR_WINDOW)),COLORREF(GetSysColor(COLOR_WINDOWTEXT)))}else if crate::ui::theme::light(){(rgb(247,248,252),rgb(28,30,39))}else{(rgb(24,25,33),rgb(245,245,247))};
     let panel=CreateSolidBrush(bg);if panel.0.is_null(){let _=ImageList_Destroy(Some(images));let _=DestroyWindow(hwnd);return;}
     PALETTE.with(|v|v.set((panel.0 as isize,bg.0,fg.0,high)));
     let _=send(list,LVM_SETBKCOLOR,0,bg.0 as isize);let _=send(list,LVM_SETTEXTBKCOLOR,0,bg.0 as isize);let _=send(list,LVM_SETTEXTCOLOR,0,fg.0 as isize);
-    let _=send(list,LVM_SETIMAGELIST,LVSIL_NORMAL as usize,images.0 as isize);let _=send(list,LVM_SETICONSPACING,0,((158u32<<16)|238) as isize);
-    let (tx,rx)=mpsc::channel();let st=Box::new(State{owner,search_label,search,category_label,category,list,find,source,apply,random,prev,next,status,images,panel,items:Vec::new(),page:1,order:Order::Recent,busy:false,ru,thumb_done:0,thumb_failed:0,alive:Arc::new(AtomicBool::new(true)),generation:Arc::new(AtomicU64::new(0)),tx,rx});
+    let _=send(list,LVM_SETIMAGELIST,LVSIL_NORMAL as usize,images.0 as isize);let _=send(list,LVM_SETICONSPACING,0,((202u32<<16)|304) as isize);
+    let title_font=CreateFontW(-(26.0*dpi_scale(hwnd)).round() as i32,0,0,0,600,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH.0 as u32,w!("Segoe UI"));
+    if !title_font.0.is_null(){let _=SendMessageW(heading,WM_SETFONT,Some(WPARAM(title_font.0 as usize)),Some(LPARAM(1)));}
+    let (tx,rx)=mpsc::channel();let st=Box::new(State{owner,heading,subtitle,search_label,search,category_label,category,list,find,source,apply,random,prev,next,status,images,panel,title_font,items:Vec::new(),page:1,order:Order::Recent,busy:false,ru,thumb_done:0,thumb_failed:0,alive:Arc::new(AtomicBool::new(true)),generation:Arc::new(AtomicU64::new(0)),tx,rx});
     SetWindowLongPtrW(hwnd,GWLP_USERDATA,Box::into_raw(st) as isize);
+    let dpi=dpi_scale(hwnd);let _=SetWindowPos(hwnd,None,0,0,(900.0*dpi) as i32,(680.0*dpi) as i32,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
     let mut rect=RECT::default();let _=GetClientRect(hwnd,&mut rect);let size=(rect.right as u32&0xffff)|((rect.bottom as u32&0xffff)<<16);let _=SendMessageW(hwnd,WM_SIZE,Some(WPARAM(0)),Some(LPARAM(size as isize)));
     let _=SetTimer(Some(hwnd),1,120,None);let _=ShowWindow(hwnd,SW_SHOW);let _=SetForegroundWindow(hwnd);let _=SetFocus(Some(search));
     if let Some(st)=state(hwnd){st.search(1,Order::Recent);}
-    let mut msg=MSG::default();while GetMessageW(&mut msg,None,0,0).0>0{if !IsDialogMessageW(hwnd,&msg).as_bool(){let _=TranslateMessage(&msg);DispatchMessageW(&msg);}}
+    let mut msg=MSG::default();while GetMessageW(&mut msg,None,0,0).0>0{
+        if msg.hwnd==search && msg.message==WM_KEYDOWN && msg.wParam.0==windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN.0 as usize {
+            if let Some(st)=state(hwnd){st.search(1,Order::Recent);} continue;
+        }
+        if !IsDialogMessageW(hwnd,&msg).as_bool(){let _=TranslateMessage(&msg);DispatchMessageW(&msg);}}
 }}

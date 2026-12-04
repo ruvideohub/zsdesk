@@ -288,6 +288,10 @@ fn lookup(text: &str) -> Option<&'static str> {
         "Icon spacing" => "Расстояние между значками",
         "Shelf padding" => "Отступы панели",
         "Corner radius" => "Радиус углов",
+        "Tray direction" => "Направление трея",
+        "Choose how app icons open." => "Куда раскрываются значки приложений.",
+        "Left" => "Влево",
+        "Up" => "Вверх",
         // Glass section
         "Tint" => "Тонировка",
         "Lower is more transparent." => "Меньше — прозрачнее.",

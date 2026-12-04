@@ -3976,7 +3976,7 @@ impl Dock {
         let shelf_bottom = self.win_top() + (self.geo.y0 + self.geo.shelf_h).round() as i32;
         if let Err(error) = self.mini_tray.show(&self.compositor, &self.gfx, &self.backdrop, &icons,
             !self.tray_overflow_keys.is_empty(), screen, self.scale, status, self.cfg.glass_tint,
-            shelf_bottom, self.cfg.corner_radius, self.cfg.edge_highlight, self.hwnd, self.panel_top) {
+            shelf_bottom, self.cfg.corner_radius, self.cfg.edge_highlight, self.hwnd, self.panel_top, self.cfg.tray_expand_up) {
             trace!("mini tray could not be drawn: {error:?}");
         }
     }
@@ -4035,6 +4035,7 @@ impl Dock {
             self.cfg.edge_highlight,
             self.hwnd,
             self.panel_top,
+            self.cfg.tray_expand_up,
             animations_enabled(),
         );
         if let Err(error) = result {
@@ -4171,7 +4172,7 @@ impl Dock {
                 match (target_id, target_rect) {
                     (Some(stable_id), Some(rect)) if target_key != key => Some(TrayDrop::Relative {
                         stable_id,
-                        after: screen_x >= (rect.left + rect.right) / 2,
+                        after: if self.cfg.tray_expand_up { screen_y >= (rect.top + rect.bottom) / 2 } else { screen_x >= (rect.left + rect.right) / 2 },
                         in_overflow: true,
                     }),
                     _ => None,
@@ -6046,6 +6047,7 @@ impl Dock {
         if (turned_on || old.update_check_hours != self.cfg.update_check_hours) && self.is_main_dock() {
             unsafe { SetTimer(Some(self.hwnd), T_UPDATE_CHECK, 2000, None) };
         }
+        if old.tray_expand_up != self.cfg.tray_expand_up { self.tray_popup.hide(); }
         if old.extra_blur != self.cfg.extra_blur || old.glass_tint != self.cfg.glass_tint {
             self.mini_calendar.hide();
         }

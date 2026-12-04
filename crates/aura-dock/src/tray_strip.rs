@@ -103,6 +103,7 @@ pub struct TrayPopup {
     tooltip: Popup,
     pub open: bool,
     closing: bool,
+    vertical: bool,
     pub hover: Option<u64>,
     cells: Vec<Cell>,
     bounds: RECT,
@@ -123,6 +124,7 @@ impl TrayPopup {
             tooltip: Popup::new(c, false)?,
             open: false,
             closing: false,
+            vertical: false,
             hover: None,
             cells: Vec::new(),
             bounds: RECT::default(),
@@ -230,6 +232,7 @@ impl TrayPopup {
         edge_highlight: f32,
         dock: windows::Win32::Foundation::HWND,
         top_panel: bool,
+        vertical: bool,
         animate: bool,
     ) -> windows::core::Result<()> {
         use crate::tray_expand_layout as geo;
@@ -243,19 +246,34 @@ impl TrayPopup {
         }
         let actual_scale =
             ((anchor.bottom - anchor.top).max(1) as f32 / geo::HEIGHT).min(scale.max(0.1));
-        let min_w = 2.0 * geo::PAD + 3.0 * geo::CELL;
+        let min_length = 2.0 * geo::PAD + 3.0 * geo::CELL;
         let left_room = (anchor.left - monitor.left).max(0) as f32;
-        let above = left_room < min_w * actual_scale;
-        let room = if above {
+        let above_fallback = !vertical && left_room < min_length * actual_scale;
+        let room = if vertical {
+            if top_panel {
+                (monitor.bottom - anchor.bottom).max(1) as f32
+            } else {
+                (anchor.top - monitor.top).max(1) as f32
+            }
+        } else if above_fallback {
             (monitor.right - monitor.left).max(1) as f32
         } else {
             left_room
         };
-        let s = actual_scale.min(room / min_w).max(0.001);
+        let cross_room = if vertical {
+            (monitor.right - monitor.left).max(1) as f32
+        } else {
+            (monitor.bottom - monitor.top).max(1) as f32
+        };
+        let s = actual_scale
+            .min(room / min_length)
+            .min(cross_room / geo::HEIGHT)
+            .max(0.001);
         let p = geo::page(icons.len(), room / s, self.page);
         self.page = p.page;
         self.pages = p.pages;
         self.scale = s;
+        self.vertical = vertical;
         self.monitor = monitor;
         self.backdrop = Some(backdrop.clone());
         self.hover = None;
@@ -263,24 +281,42 @@ impl TrayPopup {
         self.previous = None;
         self.next = None;
         self.tooltip.hide();
-        let w = geo::logical_width(&p) * s;
-        let h = geo::HEIGHT * s;
+        let length = geo::logical_width(&p) * s;
+        let cross = geo::HEIGHT * s;
+        let (w, h) = if vertical {
+            (cross, length)
+        } else {
+            (length, cross)
+        };
         let width = w.ceil() as i32;
         let height = h.ceil() as i32;
-        let right = if above {
-            anchor.right.min(monitor.right).max(monitor.left + width)
+        let (left, top) = if vertical {
+            geo::vertical_origin(
+                anchor.left,
+                anchor.top,
+                anchor.bottom,
+                (monitor.left, monitor.top, monitor.right, monitor.bottom),
+                (width, height),
+                top_panel,
+            )
+        } else if above_fallback {
+            let right = anchor.right.min(monitor.right).max(monitor.left + width);
+            let top = if top_panel {
+                anchor.bottom
+            } else {
+                anchor.top - height
+            };
+            (
+                right - width,
+                top.clamp(monitor.top, (monitor.bottom - height).max(monitor.top)),
+            )
         } else {
-            anchor.left
-        };
-        let top = if above {
-            (anchor.top - height - (4.0 * s) as i32).max(monitor.top)
-        } else {
-            anchor.top
+            (anchor.left - width, anchor.top)
         };
         self.bounds = RECT {
-            left: right - width,
+            left,
             top,
-            right,
+            right: left + width,
             bottom: top + height,
         };
         let root = &self.popup.root;
@@ -289,7 +325,7 @@ impl TrayPopup {
         root.SetScale(ui::v3(1.0, 1.0, 1.0))?;
         root.Children()?.RemoveAll()?;
         root.SetSize(ui::v2(width as f32, height as f32))?;
-        let radius = (corner_radius * s).clamp(0.0, h / 2.0);
+        let radius = (corner_radius * s).clamp(0.0, w.min(h) / 2.0);
         let (glass, shape) = ui::glass(c, backdrop, ui::theme::dock_surface(glass_tint), radius)?;
         glass.SetSize(ui::v2(width as f32, height as f32))?;
         shape.SetSize(ui::v2(width as f32, height as f32))?;
@@ -311,35 +347,44 @@ impl TrayPopup {
         rim.SetSize(ui::v2(width as f32, height as f32))?;
         root.Children()?.InsertAtTop(&rim)?;
         let slot = geo::CELL * s;
-        let mut x = geo::PAD * s;
+        let mut pos = geo::PAD * s;
+        let cell = |pos: f32| -> (f32, f32, f32, f32) {
+            if vertical {
+                (0.0, pos, w, slot)
+            } else {
+                (pos, 0.0, slot, h)
+            }
+        };
         if p.controls {
-            let r = make_rect(x, 0.0, slot, h);
-            self.previous = Some(r);
+            let (x, y, cw, ch) = cell(pos);
+            self.previous = Some(make_rect(x, y, cw, ch));
             let (v, tw, th) = ui::text(
                 c,
                 gfx,
-                "‹",
+                if vertical { "⌃" } else { "‹" },
                 &TextStyle {
                     px: 18.0 * s,
                     color: ui::theme::text(),
                     ..Default::default()
                 },
             )?;
-            v.SetOffset(ui::v3(x + (slot - tw) / 2.0, (h - th) / 2.0, 0.0))?;
+            v.SetOffset(ui::v3(x + (cw - tw) / 2.0, y + (ch - th) / 2.0, 0.0))?;
             if p.page == 0 {
                 v.SetOpacity(0.3)?;
             }
             root.Children()?.InsertAtTop(&v)?;
-            x += slot;
+            pos += slot;
         }
         for icon in &icons[p.range()] {
-            let (bg, _, _) = ui::rounded(c, slot, h - 4.0 * s, 7.0 * s, ui::theme::fill_2())?;
-            bg.SetOffset(ui::v3(x, 2.0 * s, 0.0))?;
+            let (x, y, cw, ch) = cell(pos);
+            let (bg, _, _) =
+                ui::rounded(c, cw - 4.0 * s, ch - 4.0 * s, 7.0 * s, ui::theme::fill_2())?;
+            bg.SetOffset(ui::v3(x + 2.0 * s, y + 2.0 * s, 0.0))?;
             bg.SetOpacity(0.0)?;
             root.Children()?.InsertAtTop(&bg)?;
             let size = 16.0 * s;
-            let ix = x + (slot - size) / 2.0;
-            let iy = (h - size) / 2.0;
+            let ix = x + (cw - size) / 2.0;
+            let iy = y + (ch - size) / 2.0;
             if let Some(brush) = &icon.brush {
                 let visual = c.CreateSpriteVisual()?;
                 visual.SetBrush(brush)?;
@@ -351,34 +396,44 @@ impl TrayPopup {
                 key: icon.key,
                 stable_id: icon.stable_id.clone(),
                 tip: icon.tip.clone(),
-                rect: make_rect(x, 0.0, slot, h),
+                rect: make_rect(x, y, cw, ch),
                 icon_rect: make_rect(ix, iy, size, size),
                 background: bg,
             });
-            x += slot;
+            pos += slot;
         }
         if p.controls {
-            self.next = Some(make_rect(x, 0.0, slot, h));
+            let (x, y, cw, ch) = cell(pos);
+            self.next = Some(make_rect(x, y, cw, ch));
             let (v, tw, th) = ui::text(
                 c,
                 gfx,
-                "›",
+                if vertical { "⌄" } else { "›" },
                 &TextStyle {
                     px: 18.0 * s,
                     color: ui::theme::text(),
                     ..Default::default()
                 },
             )?;
-            v.SetOffset(ui::v3(x + (slot - tw) / 2.0, (h - th) / 2.0, 0.0))?;
+            v.SetOffset(ui::v3(x + (cw - tw) / 2.0, y + (ch - th) / 2.0, 0.0))?;
             if p.page + 1 >= p.pages {
                 v.SetOpacity(0.3)?;
             }
             root.Children()?.InsertAtTop(&v)?;
         }
-        root.SetCenterPoint(ui::v3(width as f32, 0.0, 0.0))?;
+        let center = if vertical {
+            ui::v3(0.0, if top_panel { 0.0 } else { height as f32 }, 0.0)
+        } else {
+            ui::v3(width as f32, 0.0, 0.0)
+        };
+        root.SetCenterPoint(center)?;
         let anim = animate && !was_open && !ui::instant();
         if anim {
-            root.SetScale(ui::v3(0.01, 1.0, 1.0))?;
+            root.SetScale(if vertical {
+                ui::v3(1.0, 0.01, 1.0)
+            } else {
+                ui::v3(0.01, 1.0, 1.0)
+            })?;
             ui::animate_v3(
                 c,
                 &obj,
@@ -481,7 +536,11 @@ impl TrayPopup {
                     c,
                     &obj,
                     "Scale",
-                    ui::v3(0.01, 1.0, 1.0),
+                    if self.vertical {
+                        ui::v3(1.0, 0.01, 1.0)
+                    } else {
+                        ui::v3(0.01, 1.0, 1.0)
+                    },
                     i64::from(crate::tray_expand_layout::ANIM_MS),
                 )
                 .is_ok()

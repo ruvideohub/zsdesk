@@ -185,6 +185,7 @@ fn section_rows(i: usize) -> Vec<Row> {
             r("top_edge_gap", "Top screen edge gap", "Distance to the top edge when the dock is at the top.", Slider { min: 0.0, max: 96.0, step: 1.0, unit: "px" }),
             r("bottom_edge_gap", "Bottom screen edge gap", "Distance to the bottom edge when the dock is at the bottom.", Slider { min: 0.0, max: 96.0, step: 1.0, unit: "px" }),
             r("window_gap", "Gap to maximized windows", "Extra reserved space between windows and the dock; ignored when auto-hide is on.", Slider { min: 0.0, max: 96.0, step: 1.0, unit: "px" }),
+            r("tray_expand_up", "Tray direction", "Choose how app icons open.", Choice(&[("Left", 0), ("Up", 1)])),
             r("corner_radius", "Corner radius", "", Slider { min: 6.0, max: 40.0, step: 1.0, unit: "px" }),
         ],
         1 => vec![
@@ -215,6 +216,7 @@ fn section_rows(i: usize) -> Vec<Row> {
 pub fn cfg_get(c: &Config, key: &str) -> f32 {
     let b = |v: bool| if v { 1.0 } else { 0.0 };
     match key {
+        "tray_expand_up" => b(c.tray_expand_up),
         "icon_size" => c.icon_size,
         "magnify" => b(c.magnify),
         "magnified_size" => c.magnified_size,
@@ -253,6 +255,7 @@ pub fn cfg_get(c: &Config, key: &str) -> f32 {
 
 pub fn cfg_set(c: &mut Config, key: &str, v: f32) {
     match key {
+        "tray_expand_up" => c.tray_expand_up = v > 0.5,
         "icon_size" => c.icon_size = v,
         "magnify" => c.magnify = v > 0.5,
         "magnified_size" => c.magnified_size = v,

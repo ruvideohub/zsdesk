@@ -294,6 +294,9 @@ pub struct Config {
     #[serde(default)]
     pub cc_pin_added: bool,
 
+    /// Expand application tray vertically instead of leftwards.
+    #[serde(default)]
+    pub tray_expand_up: bool,
     /// Stable tray icon identities in the order chosen by the user.
     #[serde(default)]
     pub tray_order: Vec<String>,
@@ -391,6 +394,7 @@ impl Default for Config {
             desktop_power_locked: false,
             desktop_widget_sizes: Default::default(),
             cc_pin_added: false,
+            tray_expand_up: false,
             tray_order: Vec::new(),
             tray_hidden: Vec::new(),
             pins: Vec::new(),
@@ -537,6 +541,7 @@ impl Config {
             || self.match_windows_theme != o.match_windows_theme
             || self.extra_blur != o.extra_blur
             || self.pins != o.pins
+            || self.tray_expand_up != o.tray_expand_up
             || self.tray_order != o.tray_order
             || self.tray_hidden != o.tray_hidden
             || self.auto_hide != o.auto_hide
@@ -650,6 +655,19 @@ mod tests {
         assert_eq!(restored.desktop_weather_pos, Some([-100, 250]));
         assert_eq!(restored.weather_city, "Berlin");
         assert_eq!((restored.weather_lat, restored.weather_lon), (52.5, 13.4));
+    }
+
+    #[test]
+    fn tray_direction_defaults_left_and_round_trips_without_touching_order() {
+        let mut cfg: Config = serde_json::from_str(r#"{"tray_order":["first","second"],"tray_hidden":["second"]}"#).unwrap();
+        assert!(!cfg.tray_expand_up);
+        let old = cfg.clone();
+        cfg.tray_expand_up = true;
+        assert!(cfg.visuals_differ(&old));
+        let restored: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(restored.tray_expand_up);
+        assert_eq!(restored.tray_order, old.tray_order);
+        assert_eq!(restored.tray_hidden, old.tray_hidden);
     }
 
     #[test]

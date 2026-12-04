@@ -1,4 +1,4 @@
-//! Screen-bounded horizontal tray pagination; independent of Win32.
+//! Screen-bounded tray pagination and vertical placement, independent of Win32.
 use std::ops::Range;
 pub const CELL: f32 = 26.0;
 pub const PAD: f32 = 5.0;
@@ -44,6 +44,25 @@ pub fn page(len: usize, logical_width: f32, requested: usize) -> Page {
 pub fn logical_width(p: &Page) -> f32 {
     2.0 * PAD + p.slots() as f32 * CELL
 }
+/// Align a vertical drawer with the island; open away from the screen edge.
+pub fn vertical_origin(
+    anchor_left: i32,
+    anchor_top: i32,
+    anchor_bottom: i32,
+    screen: (i32, i32, i32, i32),
+    size: (i32, i32),
+    top_panel: bool,
+) -> (i32, i32) {
+    let (left, top, right, bottom) = screen;
+    let (w, h) = size;
+    let x = anchor_left.clamp(left, (right - w).max(left));
+    let y = if top_panel {
+        anchor_bottom
+    } else {
+        anchor_top - h
+    };
+    (x, y.clamp(top, (bottom - h).max(top)))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +79,26 @@ mod tests {
                 assert_eq!(page(len, width, usize::MAX).end, len);
             }
         }
+    }
+    #[test]
+    fn vertical_drawer_attaches_to_the_island_on_both_edges() {
+        let screen = (-1920, -100, 0, 980);
+        assert_eq!(
+            vertical_origin(-400, 900, 936, screen, (36, 260), false),
+            (-400, 640)
+        );
+        assert_eq!(
+            vertical_origin(-400, -80, -44, screen, (36, 260), true),
+            (-400, -44)
+        );
+        assert_eq!(
+            vertical_origin(-5, -80, -44, screen, (36, 260), true),
+            (-36, -44)
+        );
+        assert_eq!(
+            vertical_origin(-400, 0, 36, screen, (36, 300), false),
+            (-400, -100)
+        );
     }
     #[test]
     fn no_page_buttons_when_all_icons_fit() {

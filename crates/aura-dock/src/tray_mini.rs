@@ -320,6 +320,7 @@ impl MiniTray {
         edge_highlight: f32,
         dock: HWND,
         top_panel: bool,
+        tray_expand_up: bool,
     ) -> Result<()> {
         // On very narrow/scaled monitors shrink the complete strip rather than
         // clipping the clock or chevron outside its actual window bounds.
@@ -376,7 +377,13 @@ impl MiniTray {
             let (glyph, gw, gh) = ui::text(
                 c,
                 gfx,
-                "\u{E70E}",
+                if !tray_expand_up {
+                    "\u{E76B}"
+                } else if top_panel {
+                    "\u{E70D}"
+                } else {
+                    "\u{E70E}"
+                },
                 &TextStyle {
                     icons: true,
                     px: 12.0 * s,
