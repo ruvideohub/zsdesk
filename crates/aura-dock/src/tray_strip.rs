@@ -12,8 +12,6 @@ use windows::UI::Composition::{
 use crate::gfx::{Gfx, TextStyle};
 use crate::ui::{self, Popup};
 
-pub const MAX_ON_BAR: usize = 5;
-
 /// One icon ready to be drawn by either the bar or the overflow popup.
 #[derive(Clone)]
 pub struct TrayIconView {

@@ -80,7 +80,6 @@ mod thin_dock_policy;
 mod tray_strip;
 mod ui;
 mod updater;
-mod wallpaper_browser;
 mod widgets;
 mod winkey;
 

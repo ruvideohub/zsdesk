@@ -2,13 +2,13 @@
 //! All network calls are blocking and must run off the UI thread.
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Wallpaper {
     id: String,
     pub category: String,
     pub width: u32,
     pub height: u32,
-    extension: &'static str,
+    extension: String,
     pub views: u64,
     pub favorites: u64,
     pub file_size: u64,
@@ -17,7 +17,7 @@ pub struct Wallpaper {
 }
 impl Wallpaper {
     pub fn id(&self) -> &str { &self.id }
-    pub fn extension(&self) -> &'static str { self.extension }
+    pub fn extension(&self) -> &str { &self.extension }
     /// Build links from the validated identifier instead of trusting URLs in a response.
     pub fn image_url(&self) -> String {
         format!("https://w.wallhaven.cc/full/{}/wallhaven-{}.{}", &self.id[..2], self.id, self.extension)
@@ -83,7 +83,7 @@ fn parse_entry(v: &Value) -> Option<Wallpaper> {
         .map(|t|t.chars().filter(|c|!c.is_control()).take(24).collect::<String>())
         .filter(|t|!t.is_empty())
         .take(8).collect()).unwrap_or_default();
-    Some(Wallpaper {id:id.into(),category:category.into(),width,height,extension,views,favorites,file_size,uploader,tags})
+    Some(Wallpaper {id:id.into(),category:category.into(),width,height,extension:extension.to_string(),views,favorites,file_size,uploader,tags})
 }
 
 /// Reject malformed responses and cap processed results even if a server sends too many.
@@ -125,7 +125,7 @@ fn save_image(dir: &std::path::Path, item: &Wallpaper, body: &[u8]) -> Result<st
     use std::io::Write;
     use std::sync::atomic::{AtomicU64,Ordering};
     static SERIAL: AtomicU64 = AtomicU64::new(0);
-    if !valid_image_signature(body,item.extension) {return Err("Not a valid image download".into());}
+    if !valid_image_signature(body,&item.extension) {return Err("Not a valid image download".into());}
     std::fs::create_dir_all(dir).map_err(|_| "Cannot create wallpaper folder")?;
     let final_path=dir.join(format!("wallhaven-{}.{}",item.id,item.extension));
     if final_path.exists() {
@@ -136,7 +136,7 @@ fn save_image(dir: &std::path::Path, item: &Wallpaper, body: &[u8]) -> Result<st
         let file=std::fs::File::open(&final_path).map_err(|_| "Cannot read cached wallpaper")?;
         let mut data=Vec::new();
         file.take(16*1024*1024+1).read_to_end(&mut data).map_err(|_| "Cannot read cached wallpaper")?;
-        return if data.len() <= 16*1024*1024 && valid_image_signature(&data,item.extension) {Ok(final_path)} else {Err("Existing wallpaper cache is invalid".into())};
+        return if data.len() <= 16*1024*1024 && valid_image_signature(&data,&item.extension) {Ok(final_path)} else {Err("Existing wallpaper cache is invalid".into())};
     }
     let temp=dir.join(format!(".wallhaven-{}-{}-{}.part",item.id,std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));
     // Only delete the temporary path after we have successfully created it.

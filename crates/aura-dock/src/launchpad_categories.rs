@@ -26,14 +26,6 @@ pub fn category<'a>(name: &str, id: &str, assigned: Option<&'a str>) -> &'a str 
     else { "other" }
 }
 
-/// Existing manual single-category assignments override automatic classification.
-/// Extra memberships allow an app in multiple categories; exclusions can remove
-/// an automatic match without disturbing the user's other categories.
-pub fn contains(selected: &str, name: &str, id: &str, assigned: Option<&str>, added: &[String], excluded: &[String]) -> bool {
-    if excluded.iter().any(|value| value == id) { return false; }
-    added.iter().any(|value| value == id) || category(name, id, assigned) == selected
-}
-
 /// An existing Shell ID and its Steam shortcut may both have saved category
 /// settings. Honor either without changing the stored lists or overrides.
 pub fn contains_alias(selected: &str, name: &str, id: &str, alias: Option<&str>, assigned: Option<&str>, added: &[String], excluded: &[String]) -> bool {

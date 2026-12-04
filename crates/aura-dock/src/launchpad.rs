@@ -34,7 +34,6 @@ const G_SETTINGS: &str = "\u{E713}";
 const G_POWER: &str = "\u{E7E8}";
 const G_LOCK: &str = "\u{E72E}";
 const G_CHEV_R: &str = "\u{E76C}";
-const G_CHEV_D: &str = "\u{E70D}";
 const G_FOLDER: &str = "\u{E8B7}";
 const G_DOC: &str = "\u{E8A5}";
 const G_GLOBE: &str = "\u{E774}";
@@ -42,19 +41,6 @@ const G_CHEV_L: &str = "\u{E76B}";
 const G_CHECK: &str = "\u{E73E}";
 /// Wi-Fi signal: 1, 2, 3 bars, full.
 const G_WIFI_BARS: [&str; 4] = ["\u{E872}", "\u{E873}", "\u{E874}", "\u{E701}"];
-
-/// The update controls in Settings → About.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum UpdateUi<'a> {
-    /// A developer build: it can't update itself.
-    Off,
-    /// Nothing waiting: offer "Check for updates".
-    Idle,
-    /// A check is running.
-    Checking,
-    /// This version is downloaded and ready to install.
-    Ready(&'a str),
-}
 
 /// Something the user activated.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,17 +77,8 @@ pub enum Act {
     Slider(&'static str),
     /// Pick one option of a setting (key, value).
     Choose(&'static str, u32),
-    OpenConfig,
     /// Check GitHub for a newer Laminar now.
     CheckUpdates,
-    /// Install the downloaded update now (restarts Laminar).
-    UpdateNow,
-    /// Open the release notes of the downloaded update.
-    UpdateNotes,
-    /// Hide the dock's update icon for this many seconds.
-    UpdateSnooze(u64),
-    /// Don't remind about the downloaded version again.
-    UpdateSkip,
     Snip,
     Lock,
     Search,
@@ -345,11 +322,8 @@ pub struct Data<'a> {
     pub whatsapp: Option<bool>,
     /// Windows Update status (None until the first check finishes).
     pub update: Option<&'a laminar_sys::update::UpdateStatus>,
-    /// Laminar's version and its update status, for Settings → About.
+    /// Laminar's version, for Settings → About.
     pub app_version: &'a str,
-    pub app_update: &'a str,
-    /// What Settings → About offers for updates (buttons and links in place).
-    pub update_ui: UpdateUi<'a>,
     /// Open windows, for "switch to" results.
     pub windows: &'a [WinRow],
     /// What the user picked in search before.

@@ -111,16 +111,6 @@ pub fn reveal(path: &str) {
     });
 }
 
-/// Open a file in Notepad (used for the settings file).
-pub fn edit_file(path: &std::path::Path) {
-    let p = path.to_string_lossy().to_string();
-    std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from("notepad.exe"), &HSTRING::from(format!("\"{p}\"")), PCWSTR::null(), SW_SHOWNORMAL);
-        CoUninitialize();
-    });
-}
-
 /// Squirrel-installed apps (Slack, Discord, Teams classic and other Electron apps) run from a
 /// version folder, `...\slack\app-4.52.182\slack.exe`, that each update replaces, with a
 /// stable launcher at `...\slack\slack.exe`. Map the versioned path to the launcher so pins

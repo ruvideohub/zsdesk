@@ -119,16 +119,7 @@ pub mod theme {
         let [r, g, b] = if light { aura_core::desktop_style::SURFACE_LIGHT } else { aura_core::desktop_style::SURFACE_DARK };
         let a = if light { (tint + 0.12).min(0.92) } else { tint };
         Color { A: (a.clamp(0.0, 1.0) * 255.0) as u8, R: r, G: g, B: b }
-    }
-    /// The tint over the whole screen behind Launchpad.
-    pub fn scrim(a: f32) -> Color {
-        if light() {
-            rgba(236, 236, 242, a)
-        } else {
-            rgba(8, 8, 18, a)
-        }
-    }
-    pub fn accent() -> Color {
+    }    pub fn accent() -> Color {
         if high_contrast() { return system_color(windows::Win32::Graphics::Gdi::COLOR_HIGHLIGHT); }
         rgba(10, 132, 255, 1.0)
     }
@@ -168,19 +159,6 @@ pub fn rounded(
     sv.Shapes()?.Append(&shape)?;
     sv.SetSize(v2(w, h))?;
     Ok((sv, geom, shape))
-}
-
-/// Optional app-icon plate. In high contrast, use system window colours and a
-/// visible outline rather than the ordinary translucent glass tint.
-pub fn icon_plate(c: &Compositor, size: f32, radius: f32) -> Result<ShapeVisual> {
-    let contrast = theme::high_contrast();
-    let fill = if contrast { theme::surface(1.0) } else { theme::fill_2() };
-    let (visual, _, shape) = rounded(c, size, size, radius, fill)?;
-    if contrast {
-        shape.SetStrokeBrush(&c.CreateColorBrushWithColor(theme::ink(0.5))?)?;
-        shape.SetStrokeThickness((size / 48.0).max(1.0))?;
-    }
-    Ok(visual)
 }
 
 /// A sprite showing a surface at its natural pixel size.

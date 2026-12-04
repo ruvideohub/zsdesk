@@ -7,8 +7,7 @@
 //! panel is recognisable next to `AuraExplorer.exe`.
 //!
 //! The panel needs no manifest (it is a normal per-monitor-DPI-aware program set up in
-//! `main`), so the manifest is optional here — unlike `aura-explorer`, whose manifest is
-//! required for its window hook and shell integration.
+//! `main`), so the manifest is optional here.
 
 fn main() {
     println!("cargo:rerun-if-changed=resources/aura-dock.rc");

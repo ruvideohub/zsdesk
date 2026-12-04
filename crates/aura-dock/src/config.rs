@@ -87,16 +87,6 @@ impl ClockCorner {
         }
     }
 
-    /// A number the window procedure can put in a message, and back.
-    pub fn code(self) -> usize {
-        match self {
-            ClockCorner::TopLeft => 0,
-            ClockCorner::TopRight => 1,
-            ClockCorner::BottomLeft => 2,
-            ClockCorner::BottomRight => 3,
-        }
-    }
-
     pub fn from_code(code: usize) -> Self {
         *Self::ALL.get(code).unwrap_or(&ClockCorner::TopRight)
     }

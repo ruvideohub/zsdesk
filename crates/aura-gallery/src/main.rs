@@ -3,7 +3,6 @@
 //! Three-pane layout: filter sidebar, card grid, detail panel. Network work
 //! runs on the background executor; the UI thread only renders state.
 
-use std::collections::HashSet;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -36,19 +35,13 @@ const CARD_H: f32 = 117.0;
 enum Sid {
     NavBrowse,
     NavFav,
-    NavUploads,
-    NavSettings,
     CatAll,
     CatGeneral,
     CatAnime,
     CatPeople,
-    PurSfw,
-    PurSketchy,
-    PurNsfw,
     Res1080,
     Res1440,
     Res4k,
-    ResCustom,
     Ratio169,
     Ratio219,
     Ratio1610,
@@ -62,6 +55,12 @@ enum Act {
     Tags,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Browse,
+    Favorites,
+}
+
 struct Gallery {
     input: Entity<InputState>,
     _input_subscription: Subscription,
@@ -73,7 +72,8 @@ struct Gallery {
     page: u32,
     items: Vec<Wallpaper>,
     selected: Option<usize>,
-    favorites: HashSet<String>,
+    favorites: Vec<Wallpaper>,
+    view: View,
     status: String,
     status_err: bool,
     busy: bool,
@@ -103,7 +103,8 @@ impl Gallery {
             page: 1,
             items: Vec::new(),
             selected: None,
-            favorites: HashSet::new(),
+            favorites: load_favorites(),
+            view: View::Browse,
             status: String::new(),
             status_err: false,
             busy: false,
@@ -121,6 +122,7 @@ impl Gallery {
         if self.busy {
             return;
         }
+        self.view = View::Browse;
         self.busy = true;
         self.status_err = false;
         self.status = if self.ru {
@@ -285,7 +287,7 @@ impl Gallery {
     }
 
     fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.selected.and_then(|i| self.items.get(i)) else {
+        let Some(item) = self.selected.and_then(|i| self.items.get(i)).cloned() else {
             self.set_status(
                 if self.ru {
                     "Сначала выберите обои".into()
@@ -297,22 +299,26 @@ impl Gallery {
             );
             return;
         };
-        let key = item.id().to_string();
-        let text = if self.favorites.contains(&key) {
-            self.favorites.remove(&key);
+        let text = if let Some(pos) = self.favorites.iter().position(|f| f.id() == item.id()) {
+            self.favorites.remove(pos);
+            if self.view == View::Favorites {
+                self.items.retain(|f| f.id() != item.id());
+                self.selected = None;
+            }
             if self.ru {
                 "Убрано из избранного"
             } else {
                 "Removed from favorites"
             }
         } else {
-            self.favorites.insert(key);
+            self.favorites.push(item);
             if self.ru {
                 "Добавлено в избранное"
             } else {
                 "Added to favorites"
             }
         };
+        save_favorites(&self.favorites);
         self.set_status(text.into(), false, cx);
     }
 
@@ -342,17 +348,23 @@ impl Gallery {
         let ru = self.ru;
         let mut restart = false;
         match row {
-            Sid::NavBrowse => {}
-            Sid::NavFav | Sid::NavUploads | Sid::NavSettings => {
-                self.set_status(
-                    if ru {
-                        "Раздел появится позже".into()
-                    } else {
-                        "Coming soon".into()
-                    },
-                    false,
-                    cx,
-                );
+            Sid::NavBrowse => {
+                if self.view == View::Favorites {
+                    restart = true;
+                }
+            }
+            Sid::NavFav => {
+                self.view = View::Favorites;
+                self.items = self.favorites.clone();
+                self.selected = None;
+                self.page = 1;
+                self.status = if ru {
+                    format!("Избранное: {}", self.items.len())
+                } else {
+                    format!("Favorites: {}", self.items.len())
+                };
+                self.status_err = false;
+                cx.notify();
                 return;
             }
             Sid::CatAll => {
@@ -371,19 +383,6 @@ impl Gallery {
                 self.category = Category::People;
                 restart = true;
             }
-            Sid::PurSfw => {}
-            Sid::PurSketchy | Sid::PurNsfw => {
-                self.set_status(
-                    if ru {
-                        "Галерея только SFW".into()
-                    } else {
-                        "SFW wallpapers only".into()
-                    },
-                    false,
-                    cx,
-                );
-                return;
-            }
             Sid::Res1080 => {
                 let v = Resolution::R1920x1080;
                 self.resolution = if self.resolution == Some(v) { None } else { Some(v) };
@@ -397,10 +396,6 @@ impl Gallery {
             Sid::Res4k => {
                 let v = Resolution::R3840x2160;
                 self.resolution = if self.resolution == Some(v) { None } else { Some(v) };
-                restart = true;
-            }
-            Sid::ResCustom => {
-                self.resolution = None;
                 restart = true;
             }
             Sid::Ratio169 => {
@@ -442,6 +437,9 @@ impl Gallery {
             .child(label.to_string())
             .id(format!("sort-{:?}", order))
             .on_click(cx.listener(move |this, _, _, cx| {
+                if this.view == View::Favorites {
+                    return;
+                }
                 this.order = order;
                 this.search(1, cx);
             }))
@@ -511,7 +509,7 @@ impl Gallery {
         let item = self.items[index].clone();
         let item = &item;
         let selected = self.selected == Some(index);
-        let fav = self.favorites.contains(item.id());
+        let fav = self.favorites.iter().any(|f| f.id() == item.id());
         let url = item.thumbnail_url();
         let cat = category_label(item.category.as_str(), self.ru);
         let views = fmt_views(item.views);
@@ -617,9 +615,9 @@ impl Gallery {
         let ru = self.ru;
 
         div()
+            .size_full()
             .w(px(SIDEBAR_W))
             .flex_shrink_0()
-            .size_full()
             .flex()
             .flex_col()
             .gap_1()
@@ -629,29 +627,27 @@ impl Gallery {
             .border_r_1()
             .border_color(rgb(BORDER))
             .child(section_title(if ru { "НАВИГАЦИЯ" } else { "NAVIGATION" }))
-            .child(self.sidebar_row(cx, &nav(ru, "Обзор"), true, Sid::NavBrowse))
-            .child(self.sidebar_row(cx, &nav(ru, "Избранное"), false, Sid::NavFav))
-            .child(self.sidebar_row(cx, &nav(ru, "Загрузки"), false, Sid::NavUploads))
-            .child(self.sidebar_row(cx, &nav(ru, "Настройки"), false, Sid::NavSettings))
+            .child(self.sidebar_row(
+                cx,
+                &nav(ru, "Обзор"),
+                self.view == View::Browse,
+                Sid::NavBrowse,
+            ))
+            .child(self.sidebar_row(
+                cx,
+                &nav(ru, "Избранное"),
+                self.view == View::Favorites,
+                Sid::NavFav,
+            ))
             .child(section_title(if ru { "КАТЕГОРИИ" } else { "CATEGORIES" }))
             .child(self.sidebar_row(cx, &catl(ru, "Все"), cat_all, Sid::CatAll))
             .child(self.sidebar_row(cx, &catl(ru, "Общие"), cat_general, Sid::CatGeneral))
             .child(self.sidebar_row(cx, &catl(ru, "Аниме"), cat_anime, Sid::CatAnime))
             .child(self.sidebar_row(cx, &catl(ru, "Люди"), cat_people, Sid::CatPeople))
-            .child(section_title(if ru { "ФИЛЬТР" } else { "PURITY" }))
-            .child(self.sidebar_row(cx, "SFW", true, Sid::PurSfw))
-            .child(self.sidebar_row(cx, "Sketchy", false, Sid::PurSketchy))
-            .child(self.sidebar_row(cx, "NSFW", false, Sid::PurNsfw))
             .child(section_title(if ru { "РАЗРЕШЕНИЕ" } else { "RESOLUTION" }))
             .child(self.sidebar_row(cx, "1920 × 1080", res1080, Sid::Res1080))
             .child(self.sidebar_row(cx, "2560 × 1440", res1440, Sid::Res1440))
             .child(self.sidebar_row(cx, "3840 × 2160 (4K)", res4k, Sid::Res4k))
-            .child(self.sidebar_row(
-                cx,
-                if ru { "Пользовательское" } else { "Custom" },
-                false,
-                Sid::ResCustom,
-            ))
             .child(section_title(if ru { "СООТНОШЕНИЕ СТОРОН" } else { "ASPECT RATIO" }))
             .child(self.sidebar_row(cx, "16:9", r169, Sid::Ratio169))
             .child(self.sidebar_row(cx, "21:9", r219, Sid::Ratio219))
@@ -740,9 +736,9 @@ impl Gallery {
 
         let _ = window;
         v_flex()
+            .size_full()
             .flex_1()
             .min_w(px(0.))
-            .size_full()
             .child(header)
             .child(status_line)
             .child(grid)
@@ -787,9 +783,9 @@ impl Gallery {
         let ru = self.ru;
         let selected = self.selected.and_then(|i| self.items.get(i));
         let panel = div()
+            .size_full()
             .w(px(DETAIL_W))
             .flex_shrink_0()
-            .size_full()
             .flex()
             .flex_col()
             .gap_3()
@@ -889,7 +885,7 @@ impl Gallery {
         };
 
         let fav_active = selected
-            .map(|i| self.favorites.contains(i.id()))
+            .map(|i| self.favorites.iter().any(|f| f.id() == i.id()))
             .unwrap_or(false);
         let fav_label = if fav_active {
             if ru {
@@ -955,6 +951,27 @@ fn catl(ru: bool, l: &str) -> String {
             _ => "People",
         }
         .to_string()
+    }
+}
+
+fn favorites_path() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("gallery-favorites.json"))
+}
+
+fn load_favorites() -> Vec<Wallpaper> {
+    favorites_path()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_favorites(items: &[Wallpaper]) {
+    if let Some(path) = favorites_path() {
+        if let Ok(json) = serde_json::to_string_pretty(items) {
+            let _ = std::fs::write(path, json);
+        }
     }
 }
 

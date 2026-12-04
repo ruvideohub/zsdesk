@@ -175,8 +175,8 @@ pub fn group(label: &str, id: &str, items: Vec<MenuItemSpec>) -> MenuItemSpec {
 /// Every entry is a checkable state or a radio choice; actions that open a
 /// window end with "…".
 pub fn interface_settings_menu(ui: &ExplorerUi) -> MenuSpec {
-    // No language picker: the interface is Russian, always (see aura-explorer's
-    // language module). The pack the code calls "English" is the Russian one.
+    // No language picker: the interface is Russian, always. The pack the code
+    // calls "English" is the Russian one.
     menu(vec![layout_settings(ui),tab_settings(ui),preview_settings(ui),search_settings(ui)])
 }
 

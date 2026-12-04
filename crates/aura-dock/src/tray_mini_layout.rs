@@ -1,5 +1,4 @@
 //! Compact notification-area geometry, independent of Windows APIs.
-pub const MAX_ICONS: usize = 7;
 pub const SLOT: f32 = 26.0;
 pub const CONTROL: f32 = 52.0;
 pub const BATTERY: f32 = 26.0;
@@ -7,15 +6,6 @@ pub const LANGUAGE: f32 = 38.0;
 pub const CLOCK: f32 = 82.0;
 pub const PAD: f32 = 5.0;
 pub const HEIGHT: f32 = 36.0;
-
-pub fn icon_capacity(monitor_width: i32, scale: f32) -> usize {
-    let logical = (monitor_width.max(1) as f32 / scale.max(0.25)) - 16.0;
-    // Reserve the control button, chevron, padding, and a margin for rounding.
-    (((logical - CONTROL - BATTERY - LANGUAGE - CLOCK - SLOT - 2.0 * PAD - 2.0) / SLOT)
-        .floor()
-        .max(0.0) as usize)
-        .min(MAX_ICONS)
-}
 pub fn width(count: usize, overflow: bool, battery: bool, scale: f32) -> i32 {
     ((2.0 * PAD
         + CONTROL
@@ -25,12 +15,6 @@ pub fn width(count: usize, overflow: bool, battery: bool, scale: f32) -> i32 {
         + (count + usize::from(overflow)) as f32 * SLOT)
         * scale)
         .ceil() as i32
-}
-
-/// Align the smaller island's bottom with the dock shelf, staying on the monitor.
-pub fn aligned_bottom(shelf_bottom: i32, screen_top: i32, screen_bottom: i32, height: i32) -> i32 {
-    let min_bottom = screen_top.saturating_add(height.max(0));
-    shelf_bottom.clamp(min_bottom, screen_bottom.max(min_bottom))
 }
 
 /// Glyphs represent reported levels only, never a guessed connection or volume.

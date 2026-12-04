@@ -402,16 +402,6 @@ impl DesktopSystem {
         self.state.prefs
     }
 
-    /// Apply new settings: move, resize and repaint if anything changed.
-    pub fn set_prefs(&mut self, prefs: Prefs) {
-        if self.state.prefs == prefs {
-            return;
-        }
-        self.state.prefs = prefs;
-        self.state.drawn.clear();
-        self.state.place();
-    }
-
     /// Draw the card now, whatever was drawn before.
     pub fn repaint(&mut self, c: &Compositor, gfx: &Gfx) -> Result<()> {
         self.state.drawn.clear();

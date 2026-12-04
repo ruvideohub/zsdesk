@@ -664,7 +664,7 @@ mod tests {
             apps: &[], brushes: &brushes, pinned: &[], names: &names, control: &control,
             stats: None, weather: None, files: &[], cfg: &cfg, user: "Test", wifi: None,
             tray: &[], tray_list: &[], hub: &hub, whatsapp: None, update: None,
-            app_version: "0.0.0", app_update: "", update_ui: crate::launchpad::UpdateUi::Off,
+            app_version: "0.0.0",
             windows: &[], history: &history,
         };
         for (query, command) in [
@@ -756,8 +756,6 @@ mod tests {
             whatsapp: None,
             update: None,
             app_version: "0.0.0",
-            app_update: "",
-            update_ui: crate::launchpad::UpdateUi::Off,
             windows: &[],
             history,
         };

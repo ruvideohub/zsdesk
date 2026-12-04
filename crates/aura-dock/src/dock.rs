@@ -2737,53 +2737,6 @@ impl Dock {
         }
     }
 
-    fn update_status_line(&self) -> String {
-        use crate::updater::Status;
-        match crate::updater::status() {
-            Status::NotInstalled => "Developer build: updates are off.".into(),
-            Status::Idle => if crate::updater::installed() { "Updates: not checked yet.".into() } else { "Developer build: updates are off.".into() },
-            Status::Checking => "Checking for updates…".into(),
-            Status::UpToDate => "Up to date.".into(),
-            Status::Ready(v) => {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                if v == self.cfg.update_skip {
-                    format!("Version {v} is ready to install. You skipped it, so the dock won't remind you.")
-                } else if now < self.cfg.update_snooze_until {
-                    let days = (self.cfg.update_snooze_until - now).div_ceil(24 * 3600);
-                    format!("Version {v} is ready to install. The dock will remind you in {days} day{}.", if days == 1 { "" } else { "s" })
-                } else {
-                    format!("Version {v} is ready to install.")
-                }
-            }
-            Status::Failed(e) => format!("Update check failed: {}", e.chars().take(70).collect::<String>()),
-        }
-    }
-
-    /// The update controls Settings → About shows for the current state.
-    fn update_ui_for(ready: &Option<String>) -> lp::UpdateUi<'_> {
-        use crate::updater::Status;
-        // Test driver only: LAMINAR_DEMO_UPDATE=<version>|checking|idle shows that state
-        // (test copies aren't installed, so they'd otherwise show "Developer build").
-        if testctl() {
-            static DEMO: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-            if let Some(v) = DEMO.get_or_init(|| std::env::var("LAMINAR_DEMO_UPDATE").ok()).as_deref() {
-                return match v {
-                    "checking" => lp::UpdateUi::Checking,
-                    "idle" => lp::UpdateUi::Idle,
-                    v => lp::UpdateUi::Ready(v),
-                };
-            }
-        }
-        if !crate::updater::installed() {
-            return lp::UpdateUi::Off;
-        }
-        match crate::updater::status() {
-            Status::Checking => lp::UpdateUi::Checking,
-            Status::Ready(_) => ready.as_deref().map(lp::UpdateUi::Ready).unwrap_or(lp::UpdateUi::Idle),
-            _ => lp::UpdateUi::Idle,
-        }
-    }
-
     fn snooze_update(&mut self, secs: u64) {
         let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) + secs;
         self.app_update_manual = false;
@@ -2891,14 +2844,23 @@ impl Dock {
                 }
             },
             CMD_WALLPAPER_CATALOG => {
-                // Preferred: the standalone GPUI gallery next to this exe.
+                // The gallery lives in its own exe next to this one; there is no
+                // second, GDI implementation anymore.
                 let launched = std::env::current_exe().ok()
                     .and_then(|exe| exe.parent().map(|dir| dir.join("AuraGallery.exe")))
                     .and_then(|path| std::process::Command::new(&path)
                         .arg(if crate::strings::russian() {"--ru"} else {"--en"})
                         .spawn().ok())
                     .is_some();
-                if !launched { crate::wallpaper_browser::open(self.hwnd,crate::strings::russian()); }
+                if !launched {
+                    let message = if crate::strings::russian() {
+                        "Не найден AuraGallery.exe рядом с AuraDock.exe. Переустановите AuraDock."
+                    } else {
+                        "AuraGallery.exe was not found next to AuraDock.exe. Please reinstall AuraDock."
+                    };
+                    let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+                    unsafe { let _ = MessageBoxW(Some(self.hwnd), windows::core::PCWSTR(message.as_ptr()), w!("AuraDock"), MB_OK | MB_ICONERROR); }
+                }
             }
             CMD_RADIO_LOAD => self.hub.radio_load(),
             CMD_RADIO_BROWSE => self.open_radio_browser(),
@@ -3911,8 +3873,6 @@ impl Dock {
         let wa = self.whatsapp_state();
         let tray_list: Vec<(u64, String)> = tray.iter().map(|t| (t.key, t.tip.clone())).collect();
         let app_version = crate::updater::version_label();
-        let app_update = self.update_status_line();
-        let app_update_ver = self.app_update.clone();
         let lp_wins = self.lp_windows();
         let data = lp::Data {
             apps: &self.lp_apps,
@@ -3930,8 +3890,6 @@ impl Dock {
             tray_list: &tray_list,
             update: self.update.as_ref(),
             app_version: &app_version,
-            app_update: &app_update,
-            update_ui: Self::update_ui_for(&app_update_ver),
             hub: &self.hub,
             whatsapp: wa,
             windows: &lp_wins,
@@ -3950,16 +3908,6 @@ impl Dock {
         if let Err(e) = r {
             trace!("launchpad render failed: {e:?}");
         }
-    }
-
-    /// Keep the strip above Windows' taskbar if it remains visible. The taskbar
-    /// watchdog still owns its visibility; this window never modifies Explorer.
-    fn mini_screen(&self) -> RECT {
-        if self.taskbar_hidden { return self.monitor; }
-        let p = POINT { x: self.monitor.right - 1, y: self.monitor.bottom - 1 };
-        let m = unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY) };
-        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() { info.rcWork } else { self.monitor }
     }
 
     fn mini_status(&self) -> crate::tray_mini::Status {
@@ -4466,8 +4414,6 @@ impl Dock {
         let wa = self.whatsapp_state();
         let tray_list: Vec<(u64, String)> = tray.iter().map(|t| (t.key, t.tip.clone())).collect();
         let app_version = crate::updater::version_label();
-        let app_update = self.update_status_line();
-        let app_update_ver = self.app_update.clone();
         let lp_wins = self.lp_windows();
         let data = lp::Data {
             apps: &self.lp_apps,
@@ -4485,8 +4431,6 @@ impl Dock {
             tray_list: &tray_list,
             update: self.update.as_ref(),
             app_version: &app_version,
-            app_update: &app_update,
-            update_ui: Self::update_ui_for(&app_update_ver),
             hub: &self.hub,
             whatsapp: wa,
             windows: &lp_wins,
@@ -4599,16 +4543,6 @@ impl Dock {
             }
             // From Settings → About: the result shows in place there, not as a menu.
             Act::CheckUpdates => self.check_for_update(false),
-            Act::UpdateNow => self.on_menu_command(CMD_UPDATE_NOW),
-            Act::UpdateNotes => self.on_menu_command(CMD_UPDATE_NOTES),
-            Act::UpdateSnooze(secs) => {
-                self.snooze_update(secs);
-                self.lp_render_about();
-            }
-            Act::UpdateSkip => {
-                self.on_menu_command(CMD_UPDATE_SKIP);
-                self.lp_render_about();
-            }
             Act::Web(q) => {
                 self.close_launchpad();
                 let enc: String = q
@@ -4787,10 +4721,6 @@ impl Dock {
             Act::MediaPrev => self.services.send(Req::Media(services::Media::Previous)),
             Act::MediaPlay => self.services.send(Req::Media(services::Media::PlayPause)),
             Act::MediaNext => self.services.send(Req::Media(services::Media::Next)),
-            Act::OpenConfig => {
-                self.close_launchpad();
-                apps::edit_file(&config::path());
-            }
             Act::Snip => {
                 self.close_launchpad();
                 apps::launch("ms-screenclip:");
