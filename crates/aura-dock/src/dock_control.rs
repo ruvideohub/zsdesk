@@ -55,6 +55,7 @@ impl Dock {
     }
 
     pub(super) fn open_control_center(&mut self) {
+        self.mini_calendar.hide();
         if self.control_center.open {
             return;
         }

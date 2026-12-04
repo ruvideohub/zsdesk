@@ -314,6 +314,7 @@ impl MiniTray {
         screen: RECT,
         scale: f32,
         status: Status,
+        glass_tint: f32,
     ) -> Result<()> {
         // On very narrow/scaled monitors shrink the complete strip rather than
         // clipping the clock or chevron outside its actual window bounds.
@@ -338,7 +339,7 @@ impl MiniTray {
         let root = &self.popup.root;
         root.Children()?.RemoveAll()?;
         root.SetSize(ui::v2(width as f32, height as f32))?;
-        let (glass, shape) = ui::glass(c, backdrop, ui::theme::surface(0.82), 12.0 * s)?;
+        let (glass, shape) = ui::glass(c, backdrop, ui::theme::dock_surface(glass_tint), 12.0 * s)?;
         glass.SetSize(ui::v2(width as f32, height as f32))?;
         shape.SetSize(ui::v2(width as f32, height as f32))?;
         root.Children()?.InsertAtTop(&glass)?;

@@ -156,6 +156,7 @@ impl TrayPopup {
         below: bool,
         scale: f32,
         shadow: f32,
+        glass_tint: f32,
     ) -> windows::core::Result<()> {
         if icons.is_empty() {
             self.hide();
@@ -176,7 +177,7 @@ impl TrayPopup {
         let icon_size = 20.0 * s;
         let w = (2.0 * pad + cols as f32 * cell).ceil();
         let h = (2.0 * pad + header_h + rows as f32 * cell).ceil();
-        let panel = ui::panel(c, gfx, backdrop, w, h, 14.0 * s, ui::theme::surface(0.82), s, shadow)?;
+        let panel = ui::panel(c, gfx, backdrop, w, h, 14.0 * s, ui::theme::dock_surface(glass_tint), s, shadow)?;
         let outer_w = w + 2.0 * panel.margin;
         let outer_h = h + 2.0 * panel.margin;
         self.popup.root.SetSize(ui::v2(outer_w, outer_h))?;

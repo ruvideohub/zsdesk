@@ -111,6 +111,15 @@ pub mod theme {
         let [r,g,b] = if light() { aura_core::desktop_style::SURFACE_LIGHT } else { aura_core::desktop_style::SURFACE_DARK };
         rgba(r, g, b, if light() { (a + 0.08).min(1.0) } else { a })
     }
+    /// Dock shelf and its adjacent system strip share exactly the same tint.
+    /// In high contrast use an opaque system surface for legible status icons.
+    pub fn dock_surface(tint: f32) -> Color {
+        if high_contrast() { return system_color(windows::Win32::Graphics::Gdi::COLOR_WINDOW); }
+        let light = light();
+        let [r, g, b] = if light { aura_core::desktop_style::SURFACE_LIGHT } else { aura_core::desktop_style::SURFACE_DARK };
+        let a = if light { (tint + 0.12).min(0.92) } else { tint };
+        Color { A: (a.clamp(0.0, 1.0) * 255.0) as u8, R: r, G: g, B: b }
+    }
     /// The tint over the whole screen behind Launchpad.
     pub fn scrim(a: f32) -> Color {
         if light() {

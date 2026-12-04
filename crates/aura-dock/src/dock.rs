@@ -676,6 +676,7 @@ struct Dock {
     tray_overflow_keys: Vec<u64>,
     tray_popup: crate::tray_strip::TrayPopup,
     mini_tray: crate::tray_mini::MiniTray,
+    mini_calendar: crate::mini_calendar::Calendar,
     mini_press: Option<crate::tray_mini::Hit>,
     tray_last_click: Option<(u64, Instant, POINT)>,
     tray_hover: Option<(u64, bool)>,
@@ -1072,10 +1073,7 @@ impl Dock {
         blur.SetBrush(&self.backdrop)?;
         blur.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         let t = c.CreateSpriteVisual()?;
-        // Light theme: pale glass, a little denser so dark icons and dots read on any wallpaper.
-        let light = crate::ui::theme::light();
-        let [r, g, b] = if light { aura_core::desktop_style::SURFACE_LIGHT } else { aura_core::desktop_style::SURFACE_DARK };
-        let tint_color = Color { A: (if light { (tint + 0.12).min(0.92) } else { tint } * 255.0) as u8, R: r, G: g, B: b };
+        let tint_color = crate::ui::theme::dock_surface(tint);
         t.SetBrush(&c.CreateColorBrushWithColor(tint_color)?)?;
         t.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         cont.Children()?.InsertAtTop(&blur)?;
@@ -3135,12 +3133,14 @@ impl Dock {
                                 self.tray_click(key, crate::tray::Click::Left);
                             },
                             Hit::Overflow => if self.tray_popup.open { self.hide_tray_popup() } else { self.show_tray_popup() },
+                            Hit::Language if self.mini_calendar.open => self.mini_calendar.hide(),
                             Hit::Language => {
                                 if !crate::tray_mini::switch_foreground_language() {
                                     trace!("input language switch request not sent");
                                 }
                             },
-                            Hit::Network | Hit::Volume | Hit::Battery | Hit::Clock => self.toggle_control_center(),
+                            Hit::Network | Hit::Volume | Hit::Battery => self.toggle_control_center(),
+                            Hit::Clock => self.toggle_mini_calendar(),
                         }
                     }
                 }
@@ -3160,6 +3160,28 @@ impl Dock {
                     }
                 }
                 WM_CAPTURECHANGED => self.mini_press = None,
+                _ => return None,
+            }
+            return Some(LRESULT(0));
+        }
+        if hwnd == self.mini_calendar.hwnd() {
+            let (x, y) = lparam_xy(lp);
+            match msg {
+                WM_LBUTTONDOWN => {
+                    if self.mini_calendar.press(x, y) { unsafe { SetCapture(hwnd); } }
+                }
+                WM_LBUTTONUP => {
+                    let action = self.mini_calendar.release(x, y);
+                    unsafe { let _ = ReleaseCapture(); }
+                    if let Some(action) = action {
+                        if let Err(error) = self.mini_calendar.activate(action, &self.compositor, &self.gfx, &self.backdrop, self.cfg.glass_tint) {
+                            trace!("calendar could not redraw: {error:?}");
+                        }
+                    }
+                }
+                WM_CAPTURECHANGED => self.mini_calendar.cancel(),
+                WM_KEYDOWN if wp.0 as u16 == windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0 => self.mini_calendar.hide(),
+                WM_ACTIVATE if (wp.0 & 0xffff) as u32 == WA_INACTIVE => self.mini_calendar.hide(),
                 _ => return None,
             }
             return Some(LRESULT(0));
@@ -3898,7 +3920,7 @@ impl Dock {
         let status = self.mini_status();
         if self.mini_tray.battery_layout_differs(status.battery.is_some()) {
             // Do not replace hit targets while the user is pressing, dragging or using a popup.
-            if self.mini_press.is_none() && self.tray_drag.is_none() && !self.tray_popup.open && !self.control_center.open {
+            if self.mini_press.is_none() && self.tray_drag.is_none() && !self.tray_popup.open && !self.control_center.open && !self.mini_calendar.open {
                 self.refresh_mini_tray();
             }
             return;
@@ -3908,12 +3930,27 @@ impl Dock {
         }
     }
 
+    fn toggle_mini_calendar(&mut self) {
+        if self.mini_calendar.open { self.mini_calendar.hide(); return; }
+        self.close_launchpad();
+        self.close_control_center();
+        self.hide_tray_popup();
+        self.hide_preview();
+        self.stack_view.hide();
+        if self.menu_open { self.menu.hide(false); self.menu_open = false; }
+        self.set_tray_hover(None, false);
+        if let Err(error) = self.mini_calendar.show(&self.compositor, &self.gfx, &self.backdrop,
+            self.mini_tray.bounds(), self.monitor, self.scale, self.cfg.glass_tint) {
+            trace!("mini calendar could not open: {error:?}");
+        }
+    }
+
     fn refresh_mini_tray(&mut self) {
         let status = self.mini_status();
         let icons: Vec<_> = self.tray_bar_keys.iter().filter_map(|key| self.tray_items.iter().find(|i| i.key == *key).cloned()).collect();
         let screen = self.mini_screen();
         if let Err(error) = self.mini_tray.show(&self.compositor, &self.gfx, &self.backdrop, &icons,
-            !self.tray_overflow_keys.is_empty(), screen, self.scale, status) {
+            !self.tray_overflow_keys.is_empty(), screen, self.scale, status, self.cfg.glass_tint) {
             trace!("mini tray could not be drawn: {error:?}");
         }
     }
@@ -3938,6 +3975,7 @@ impl Dock {
     }
 
     fn show_tray_popup(&mut self) {
+        self.mini_calendar.hide();
         let Some(anchor) = self.mini_tray.overflow_rect() else {
             self.hide_tray_popup();
             return;
@@ -3963,6 +4001,7 @@ impl Dock {
             false,
             self.scale,
             self.cfg.panel_shadow,
+            self.cfg.glass_tint,
         );
         if let Err(error) = result {
             trace!("tray overflow popup failed: {error:?}");
@@ -4203,6 +4242,7 @@ impl Dock {
         // While our activatable popup is still foreground, let its recipient display
         // its own window or context menu; hiding the popup first can lose that right.
         crate::tray::prepare_click(key);
+        self.mini_calendar.hide();
         self.close_launchpad();
         // Pop-ups are topmost. Hide both before an app opens its own menu or flyout.
         self.close_control_center();
@@ -4310,6 +4350,7 @@ impl Dock {
     }
 
     fn open_launchpad(&mut self) {
+        self.mini_calendar.hide();
         self.close_control_center();
         self.hide_tray_popup();
         self.set_tray_hover(None, false);
@@ -5896,6 +5937,7 @@ impl Dock {
     /// that is still being handled (that is what left the panel in pieces when the dark-mode
     /// tile was pressed). Everything that baked a colour is rebuilt against the new theme.
     fn retheme(&mut self) {
+        self.mini_calendar.hide();
         // Icons and widget bitmaps were painted for the old theme.
         self.brushes.clear();
         self.update_glass();
@@ -5968,6 +6010,9 @@ impl Dock {
         if (turned_on || old.update_check_hours != self.cfg.update_check_hours) && self.is_main_dock() {
             unsafe { SetTimer(Some(self.hwnd), T_UPDATE_CHECK, 2000, None) };
         }
+        if old.extra_blur != self.cfg.extra_blur || old.glass_tint != self.cfg.glass_tint {
+            self.mini_calendar.hide();
+        }
         if old.extra_blur != self.cfg.extra_blur {
             self.update_glass();
             let _ = self.build_label();
@@ -6039,6 +6084,7 @@ impl Dock {
     }
 
     fn shutdown(&mut self) {
+        self.mini_calendar.hide();
         self.mini_tray.hide();
         self.hub.shutdown();
         self.helpers.stop();
@@ -6504,6 +6550,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                     d.widget_tick();
                     d.mini_status_tick();
+                    if let Err(error) = d.mini_calendar.tick(&d.compositor, &d.gfx, &d.backdrop, d.cfg.glass_tint) {
+                        trace!("calendar could not refresh: {error:?}");
+                    }
                     // Some games go full screen without a foreground event.
                     d.update_fullscreen();
                 }
@@ -6859,6 +6908,7 @@ impl Dock {
             }
             self.close_control_center();
             self.hide_tray_popup();
+            self.mini_calendar.hide();
             self.mini_tray.hide();
             self.set_tray_hover(None, false);
             self.menu.hide(false);
@@ -7288,6 +7338,7 @@ pub fn run(opts: Options, started: Instant) -> Result<()> {
         let control_center = crate::control_center::ControlCenter::new(&compositor)?;
         let tray_popup = crate::tray_strip::TrayPopup::new(&compositor)?;
         let mini_tray = crate::tray_mini::MiniTray::new(&compositor)?;
+        let mini_calendar = crate::mini_calendar::Calendar::new(&compositor)?;
 
         let mut dock = Dock {
             hwnd,
@@ -7315,6 +7366,7 @@ pub fn run(opts: Options, started: Instant) -> Result<()> {
             tray_overflow_keys: Vec::new(),
             tray_popup,
             mini_tray,
+            mini_calendar,
             mini_press: None,
             tray_last_click: None,
             tray_hover: None,
