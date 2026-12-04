@@ -3135,7 +3135,7 @@ impl Dock {
                                 self.tray_click(key, crate::tray::Click::Left);
                             },
                             Hit::Overflow => if self.tray_popup.open { self.hide_tray_popup() } else { self.show_tray_popup() },
-                            Hit::Control => self.toggle_control_center(),
+                            Hit::Control | Hit::Clock => self.toggle_control_center(),
                         }
                     }
                 }
@@ -3854,11 +3854,48 @@ impl Dock {
         if unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() { info.rcWork } else { self.monitor }
     }
 
+    fn mini_status(&self) -> crate::tray_mini::Status {
+        let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let time = crate::tray_mini_layout::clock(now.wHour, now.wMinute, now.wSecond, self.cfg.clock_12h, self.cfg.clock_seconds);
+        let date = if self.cfg.clock_date {
+            format!("{:02}.{:02}.{:04}", now.wDay, now.wMonth, now.wYear)
+        } else {
+            String::new()
+        };
+        // The adapter API returns an empty list on errors too. It does not establish
+        // internet connectivity or Wi-Fi signal strength, so do not pretend it does.
+        let network = if !self.mini_tray.ready {
+            "?"
+        } else if self.control.links.iter().any(|(wifi, _)| *wifi) {
+            "\u{E701}"
+        } else if self.control.links.iter().any(|(wifi, _)| !*wifi) {
+            "\u{E839}"
+        } else {
+            "?"
+        };
+        let volume = match (self.control.muted, self.control.volume) {
+            (Some(true), _) | (Some(false), Some(0.0)) => "\u{E74F}",
+            (Some(false), Some(_)) => "\u{E767}",
+            _ => "?",
+        };
+        crate::tray_mini::Status { network, volume, time, date }
+    }
+
+    fn mini_status_tick(&mut self) {
+        if !self.mini_tray.visible { return; }
+        if self.mini_tray.should_poll() { self.services.send(Req::Control); }
+        let status = self.mini_status();
+        if let Err(error) = self.mini_tray.update_status(&self.compositor, &self.gfx, status) {
+            trace!("mini status failed: {error:?}");
+        }
+    }
+
     fn refresh_mini_tray(&mut self) {
+        let status = self.mini_status();
         let icons: Vec<_> = self.tray_bar_keys.iter().filter_map(|key| self.tray_items.iter().find(|i| i.key == *key).cloned()).collect();
         let screen = self.mini_screen();
         if let Err(error) = self.mini_tray.show(&self.compositor, &self.gfx, &self.backdrop, &icons,
-            !self.tray_overflow_keys.is_empty(), screen, self.scale) {
+            !self.tray_overflow_keys.is_empty(), screen, self.scale, status) {
             trace!("mini tray could not be drawn: {error:?}");
         }
     }
@@ -4735,6 +4772,7 @@ impl Dock {
                     }
                 }
                 Reply::Control(mut c) => {
+                    self.mini_tray.control_received();
                     c.audio_switch_failed = self.control.audio_switch_failed;
                     let sample = self.opts.demo.as_deref() == Some("lp-wifi-sample");
                     self.control = c;
@@ -6441,6 +6479,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         d.retheme();
                     }
                     d.widget_tick();
+                    d.mini_status_tick();
                     // Some games go full screen without a foreground event.
                     d.update_fullscreen();
                 }
