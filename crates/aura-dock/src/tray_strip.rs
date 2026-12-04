@@ -226,6 +226,10 @@ impl TrayPopup {
         scale: f32,
         _shadow: f32,
         glass_tint: f32,
+        corner_radius: f32,
+        edge_highlight: f32,
+        dock: windows::Win32::Foundation::HWND,
+        top_panel: bool,
         animate: bool,
     ) -> windows::core::Result<()> {
         use crate::tray_expand_layout as geo;
@@ -285,10 +289,27 @@ impl TrayPopup {
         root.SetScale(ui::v3(1.0, 1.0, 1.0))?;
         root.Children()?.RemoveAll()?;
         root.SetSize(ui::v2(width as f32, height as f32))?;
-        let (glass, shape) = ui::glass(c, backdrop, ui::theme::dock_surface(glass_tint), 12.0 * s)?;
+        let radius = (corner_radius * s).clamp(0.0, h / 2.0);
+        let (glass, shape) = ui::glass(c, backdrop, ui::theme::dock_surface(glass_tint), radius)?;
         glass.SetSize(ui::v2(width as f32, height as f32))?;
         shape.SetSize(ui::v2(width as f32, height as f32))?;
         root.Children()?.InsertAtTop(&glass)?;
+        let surface = gfx.rim_surface(
+            (radius * 2.0 + 4.0).ceil(),
+            height as f32,
+            radius,
+            edge_highlight,
+        )?;
+        let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(windows::UI::Composition::CompositionStretch::Fill)?;
+        let nine = c.CreateNineGridBrush()?;
+        nine.SetSource(&brush)?;
+        nine.SetLeftInset(radius + 1.0)?;
+        nine.SetRightInset(radius + 1.0)?;
+        let rim = c.CreateSpriteVisual()?;
+        rim.SetBrush(&nine)?;
+        rim.SetSize(ui::v2(width as f32, height as f32))?;
+        root.Children()?.InsertAtTop(&rim)?;
         let slot = geo::CELL * s;
         let mut x = geo::PAD * s;
         if p.controls {
@@ -366,7 +387,7 @@ impl TrayPopup {
                 i64::from(geo::ANIM_MS),
             )?;
         }
-        self.popup.show(self.bounds, false);
+        self.popup.show_beside_dock(self.bounds, dock, top_panel);
         self.open = true;
         self.closing = false;
         self.clickable_at =

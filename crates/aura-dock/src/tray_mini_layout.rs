@@ -27,6 +27,12 @@ pub fn width(count: usize, overflow: bool, battery: bool, scale: f32) -> i32 {
         .ceil() as i32
 }
 
+/// Align the smaller island's bottom with the dock shelf, staying on the monitor.
+pub fn aligned_bottom(shelf_bottom: i32, screen_top: i32, screen_bottom: i32, height: i32) -> i32 {
+    let min_bottom = screen_top.saturating_add(height.max(0));
+    shelf_bottom.clamp(min_bottom, screen_bottom.max(min_bottom))
+}
+
 /// Glyphs represent reported levels only, never a guessed connection or volume.
 pub fn wifi_glyph(quality: Option<u8>) -> &'static str {
     match quality {
@@ -133,6 +139,14 @@ pub fn clock(hour: u16, minute: u16, second: u16, hour12: bool, seconds: bool) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn island_follows_the_shelf_bottom_not_the_screen_edge() {
+        assert_eq!(super::aligned_bottom(1032, 0, 1080, 36), 1032);
+        assert_eq!(super::aligned_bottom(-500, -1080, 0, 48), -500);
+        assert_eq!(super::aligned_bottom(-1100, -1080, 0, 48), -1032);
+        assert_eq!(super::aligned_bottom(2000, 0, 1080, 36), 1080);
+    }
+
     use super::*;
     #[test]
     fn language_labels_never_guess_unknown_or_transient_ids() {

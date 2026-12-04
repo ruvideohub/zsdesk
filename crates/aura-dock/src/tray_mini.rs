@@ -315,6 +315,11 @@ impl MiniTray {
         scale: f32,
         status: Status,
         glass_tint: f32,
+        shelf_bottom: i32,
+        corner_radius: f32,
+        edge_highlight: f32,
+        dock: HWND,
+        top_panel: bool,
     ) -> Result<()> {
         // On very narrow/scaled monitors shrink the complete strip rather than
         // clipping the clock or chevron outside its actual window bounds.
@@ -326,7 +331,8 @@ impl MiniTray {
         let height = (layout::HEIGHT * s).ceil() as i32;
         let margin = (8.0 * s).round() as i32;
         let right = (screen.right - margin).max(screen.left + width);
-        let bottom = (screen.bottom - margin).max(screen.top + height);
+        let bottom =
+            shelf_bottom.clamp(screen.top + height, screen.bottom.max(screen.top + height));
         self.bounds = RECT {
             left: right - width,
             top: bottom - height,
@@ -339,10 +345,24 @@ impl MiniTray {
         let root = &self.popup.root;
         root.Children()?.RemoveAll()?;
         root.SetSize(ui::v2(width as f32, height as f32))?;
-        let (glass, shape) = ui::glass(c, backdrop, ui::theme::dock_surface(glass_tint), 12.0 * s)?;
+        let radius = (corner_radius * s).clamp(0.0, height as f32 / 2.0);
+        let (glass, shape) = ui::glass(c, backdrop, ui::theme::dock_surface(glass_tint), radius)?;
         glass.SetSize(ui::v2(width as f32, height as f32))?;
         shape.SetSize(ui::v2(width as f32, height as f32))?;
         root.Children()?.InsertAtTop(&glass)?;
+        // Use the same rim treatment as the main dock, independently of its size.
+        let rim_w = (radius * 2.0 + 4.0).ceil();
+        let surface = gfx.rim_surface(rim_w, height as f32, radius, edge_highlight)?;
+        let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(windows::UI::Composition::CompositionStretch::Fill)?;
+        let nine = c.CreateNineGridBrush()?;
+        nine.SetSource(&brush)?;
+        nine.SetLeftInset(radius + 1.0)?;
+        nine.SetRightInset(radius + 1.0)?;
+        let rim = c.CreateSpriteVisual()?;
+        rim.SetBrush(&nine)?;
+        rim.SetSize(ui::v2(width as f32, height as f32))?;
+        root.Children()?.InsertAtTop(&rim)?;
         let mut x = layout::PAD * s;
         let slot = layout::SLOT * s;
         let h = height as f32;
@@ -448,7 +468,7 @@ impl MiniTray {
         self.status = None;
         self.scale = s;
         self.update_status(c, gfx, status)?;
-        self.popup.show(self.bounds, false);
+        self.popup.show_beside_dock(self.bounds, dock, top_panel);
         self.visible = true;
         Ok(())
     }

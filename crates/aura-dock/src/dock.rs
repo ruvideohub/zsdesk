@@ -1287,10 +1287,12 @@ impl Dock {
         let old_tray: Vec<(u64, String, String, bool, bool)> = self.tray_items.iter()
             .map(|icon| (icon.key, icon.stable_id.clone(), icon.tip.clone(), icon.app_hidden, icon.standard_tip))
             .collect();
+        let old_tray_generations: std::collections::HashMap<u64, u64> = self.tray_brushes.iter().map(|(key, (generation, _))| (*key, *generation)).collect();
         let old_bar_keys = self.tray_bar_keys.clone();
         let old_overflow_keys = self.tray_overflow_keys.clone();
         let candidates = self.compute_items();
-        let tray_changed = old_tray != self.tray_items.iter()
+        let tray_changed = old_tray_generations != self.tray_brushes.iter().map(|(key, (generation, _))| (*key, *generation)).collect()
+            || old_tray != self.tray_items.iter()
             .map(|icon| (icon.key, icon.stable_id.clone(), icon.tip.clone(), icon.app_hidden, icon.standard_tip))
             .collect::<Vec<_>>()
             || old_bar_keys != self.tray_bar_keys
@@ -1319,7 +1321,10 @@ impl Dock {
             }
         }
         self.update_indicators();
-        if self.is_main_dock() && !self.hidden_for_fullscreen && (force || tray_changed || !self.mini_tray.visible) {
+        // The compact island contains only the chevron, not application icons:
+        // avoid recreating it on every tray picture/tooltip update.
+        let chevron_changed = old_overflow_keys.is_empty() != self.tray_overflow_keys.is_empty();
+        if self.is_main_dock() && !self.hidden_for_fullscreen && !self.tucked && (force || chevron_changed || !self.mini_tray.visible) {
             self.refresh_mini_tray();
         }
         if self.control_center.open {
@@ -1338,6 +1343,12 @@ impl Dock {
         self.geo = Geo::new(&self.items, &self.cfg, self.scale, (self.monitor.right - self.monitor.left) as f32, self.panel_top);
         self.place_window()?;
         let c = self.compositor.clone();
+        let dot_items = self.items.clone();
+        let initial_indicators: Vec<IndState> = dot_items.iter().map(|it| {
+            let wins = self.item_windows(it);
+            let focused = wins.iter().any(|w| w.hwnd == self.fg);
+            IndState { running: !wins.is_empty(), focused, attention: !focused && wins.iter().any(|w| self.attention.contains(&(w.hwnd.0 as isize))) }
+        }).collect();
         let geo_k = self.geo.m / self.geo.b - 1.0;
 
         self.dock.Children()?.RemoveAll()?;
@@ -1602,8 +1613,10 @@ impl Dock {
             }
             let ind = c.CreateSpriteVisual()?;
             ind.SetBrush(&ind_brush)?;
-            ind.SetSize(v2(d, d))?;
-            ind.SetOpacity(0.0)?;
+            let initial = initial_indicators[i];
+            let width = if initial.focused { (14.0 * self.scale).round() } else { d };
+            ind.SetSize(v2(width, d))?;
+            ind.SetOpacity(if initial.focused { 1.0 } else if initial.running { 0.55 } else { 0.0 })?;
             let g2 = c.CreateRoundedRectangleGeometry()?;
             g2.SetCornerRadius(v2(d / 2.0, d / 2.0))?;
             let ind_obj: CompositionObject = ind.cast()?;
@@ -1628,8 +1641,9 @@ impl Dock {
             let att = self.make_att(&slot_obj, props, dot_bottom)?;
             self.dock.Children()?.InsertAtTop(&att.vis)?;
             self.dock.Children()?.InsertAtTop(&ind)?;
+            if initial.attention { self.show_att(&att, true); }
             self.inds.push(Some(ind));
-            self.ind_state.push(IndState::default());
+            self.ind_state.push(initial);
             self.atts.push(Some(att));
         }
 
@@ -1978,6 +1992,10 @@ impl Dock {
             let _ = self.root.StartAnimation(&hs("Offset"), &a);
         }
         if tucked {
+            self.hide_tray_popup();
+            self.tray_popup.hide();
+            self.mini_calendar.hide();
+            self.mini_tray.hide();
             self.hovering = false;
             self.hover = None;
             let _ = self.show_label(None);
@@ -1990,6 +2008,7 @@ impl Dock {
                 let _ = KillTimer(Some(self.hwnd), T_TUCKED);
             }
             self.apply_region();
+            if self.is_main_dock() && !self.hidden_for_fullscreen && !self.tucked { self.refresh_mini_tray(); }
         }
     }
 
@@ -3953,9 +3972,11 @@ impl Dock {
     fn refresh_mini_tray(&mut self) {
         let status = self.mini_status();
         let icons: Vec<_> = self.tray_bar_keys.iter().filter_map(|key| self.tray_items.iter().find(|i| i.key == *key).cloned()).collect();
-        let screen = self.mini_screen();
+        let screen = self.monitor;
+        let shelf_bottom = self.win_top() + (self.geo.y0 + self.geo.shelf_h).round() as i32;
         if let Err(error) = self.mini_tray.show(&self.compositor, &self.gfx, &self.backdrop, &icons,
-            !self.tray_overflow_keys.is_empty(), screen, self.scale, status, self.cfg.glass_tint) {
+            !self.tray_overflow_keys.is_empty(), screen, self.scale, status, self.cfg.glass_tint,
+            shelf_bottom, self.cfg.corner_radius, self.cfg.edge_highlight, self.hwnd, self.panel_top) {
             trace!("mini tray could not be drawn: {error:?}");
         }
     }
@@ -4010,6 +4031,10 @@ impl Dock {
             self.scale,
             self.cfg.panel_shadow,
             self.cfg.glass_tint,
+            self.cfg.corner_radius,
+            self.cfg.edge_highlight,
+            self.hwnd,
+            self.panel_top,
             animations_enabled(),
         );
         if let Err(error) = result {
@@ -5892,6 +5917,7 @@ impl Dock {
         }
         let _ = self.place_window();
         // Everything that hangs off the panel follows it.
+        if self.is_main_dock() && !self.hidden_for_fullscreen && !self.tucked { self.refresh_mini_tray(); }
         let anchor = self.cc_anchor();
         self.control_center.reposition(self.monitor, anchor, false);
     }
@@ -6036,7 +6062,7 @@ impl Dock {
             self.refresh(true);
         }
         // The cards are separate processes; restart with the saved panel appearance.
-        if old.corner_radius != self.cfg.corner_radius || old.glass_tint != self.cfg.glass_tint || old.extra_blur != self.cfg.extra_blur {
+        if old.corner_radius != self.cfg.corner_radius || old.glass_tint != self.cfg.glass_tint || old.extra_blur != self.cfg.extra_blur || old.card_shadow != self.cfg.card_shadow {
             self.restart_clock();
             self.restart_system();
             for index in [0, 1, 2, 4, 5, 6] { self.restart_extra(index); }
@@ -6085,7 +6111,7 @@ impl Dock {
             }
         }
         self.apply_system();
-        if self.is_main_dock() && !self.hidden_for_fullscreen { self.refresh_mini_tray(); }
+        if self.is_main_dock() && !self.hidden_for_fullscreen && !self.tucked { self.refresh_mini_tray(); }
     }
 
     /// The real dock on the main display (not a helper or test copy).
@@ -6519,7 +6545,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 },
                 T_TRAY_RENDER => unsafe {
                     let _ = KillTimer(Some(hwnd), T_TRAY_RENDER);
-                    d.refresh(true);
+                    // Tray updates do not require rebuilding the dock's app visuals.
+                    d.refresh(false);
                     if d.launchpad.open { d.lp_render("right"); }
                     if d.control_center.open { d.cc_render(); }
                 },

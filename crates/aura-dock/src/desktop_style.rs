@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static TINT: AtomicU32 = AtomicU32::new(0.24_f32.to_bits());
 static RADIUS: AtomicU32 = AtomicU32::new(18.0_f32.to_bits());
 static BLUR: AtomicU32 = AtomicU32::new(0.0_f32.to_bits());
+static CARD_SHADOW: AtomicU32 = AtomicU32::new(0.35_f32.to_bits());
 pub fn configure(cfg: &crate::config::Config) {
     TINT.store(cfg.glass_tint.clamp(0.0, 0.9).to_bits(), Ordering::Relaxed);
     RADIUS.store(cfg.corner_radius.clamp(0.0, 64.0).to_bits(), Ordering::Relaxed);
     BLUR.store(cfg.extra_blur.max(0.0).to_bits(), Ordering::Relaxed);
+    CARD_SHADOW.store(cfg.card_shadow.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
 pub fn backdrop(c: &Compositor, dpi: f32) -> Option<CompositionBrush> {
@@ -27,13 +29,38 @@ pub fn backdrop(c: &Compositor, dpi: f32) -> Option<CompositionBrush> {
 /// The background has a deliberately opaque fallback if host backdrop is unavailable.
 pub fn surface(
     c: &Compositor,
+    gfx: &Gfx,
     root: &ContainerVisual,
     backdrop: Option<&CompositionBrush>,
     w: f32,
     h: f32,
     k: f32,
 ) -> Result<()> {
+    let gutter = crate::desktop_card_policy::shadow_gutter(w, h, k);
+    let (w, h) = ((w - 2.0*gutter).max(1.0), (h - 2.0*gutter).max(1.0));
     let radius = (f32::from_bits(RADIUS.load(Ordering::Relaxed)) * k).min(w.min(h) / 2.0);
+    let strength = f32::from_bits(CARD_SHADOW.load(Ordering::Relaxed));
+    if strength > 0.0 && !theme::high_contrast() {
+        // The window remains the same size, so the shadow is allocated inside a
+        // fixed transparent gutter instead of being clipped at the HWND boundary.
+        let blur = (gutter * 0.70).max(1.0);
+        let dy = gutter * 0.15;
+        let (surface, insets) = gfx.hollow_shadow_surface(radius, blur, strength, dy)?;
+        let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(windows::UI::Composition::CompositionStretch::Fill)?;
+        let nine = c.CreateNineGridBrush()?;
+        nine.SetSource(&brush)?;
+        nine.SetInsets(insets)?;
+        let shadow = c.CreateSpriteVisual()?;
+        shadow.SetBrush(&nine)?;
+        shadow.SetSize(v2(w + 2.0*blur, h + 2.0*blur))?;
+        shadow.SetOffset(v3(gutter-blur, gutter-blur+dy, 0.0))?;
+        root.Children()?.InsertAtTop(&shadow)?;
+    }
+    let body_root = c.CreateContainerVisual()?;
+    body_root.SetOffset(v3(gutter,gutter,0.0))?;
+    root.Children()?.InsertAtTop(&body_root)?;
+    let root = &body_root;
     let environment = crate::desktop_card_policy::Environment {
         light: theme::light(),
         high_contrast: theme::high_contrast(),

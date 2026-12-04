@@ -449,6 +449,16 @@ impl Popup {
         }
     }
 
+    /// Non-activating system islands follow the dock's non-topmost band when
+    /// Explorer's taskbar is visible, rather than floating over applications.
+    pub fn show_beside_dock(&self, r: RECT, dock: HWND, top_panel: bool) {
+        if !top_panel { self.show(r, false); return; }
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let _ = SetWindowPos(self.hwnd, Some(dock), r.left, r.top, r.right-r.left, r.bottom-r.top, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        }
+    }
+
     pub fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);

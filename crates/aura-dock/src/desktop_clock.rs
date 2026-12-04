@@ -354,7 +354,7 @@ impl DesktopClock {
         let (card_w, _card_h) = card_size(self.state.prefs, k);
         let root = &self.state.root;
         root.Children()?.RemoveAll()?;
-        crate::desktop_style::surface(c, root, self.state.backdrop.as_ref(), w as f32, h as f32, self.state.dpi)?;
+        crate::desktop_style::surface(c, gfx, root, self.state.backdrop.as_ref(), w as f32, h as f32, self.state.dpi)?;
         let content = c.CreateContainerVisual()?;
         content.SetOffset(v3(ox,oy,0.0))?;
         root.Children()?.InsertAtTop(&content)?;

@@ -122,3 +122,24 @@ mod alignment_tests {
         assert_eq!(right_text_offset(20.0, f32::NAN), 0.0);
     }
 }
+
+/// Keep a fixed, DPI-scaled gutter inside the existing widget window for its shadow.
+/// The window/drag geometry and saved positions remain unchanged as strength changes.
+pub fn shadow_gutter(w: f32, h: f32, dpi: f32) -> f32 {
+    (12.0 * dpi.max(0.25))
+        .min((w.min(h) / 6.0).max(0.0))
+        .max(0.0)
+}
+#[cfg(test)]
+mod shadow_tests {
+    use super::shadow_gutter;
+    #[test]
+    fn gutter_fits_every_supported_size_and_dpi() {
+        for dpi in [0.75, 1.0, 1.5, 2.0, 3.0] {
+            for size in [(200.0, 100.0), (800.0, 600.0), (5.0, 5.0)] {
+                let g = shadow_gutter(size.0, size.1, dpi);
+                assert!(g >= 0.0 && 2.0 * g < size.0.min(size.1));
+            }
+        }
+    }
+}
