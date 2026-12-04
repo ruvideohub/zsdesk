@@ -305,6 +305,7 @@ const T_LP_HOLD: usize = 23;
 const T_TRAY_TIP: usize = 24;
 /// Debounce Shell appbar position notifications.
 const T_APPBAR: usize = 25;
+const T_TRAY_COLLAPSE: usize = 26;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -1144,7 +1145,9 @@ impl Dock {
             &self.tray_items.iter().filter(|icon| crate::tray_compact::show_icon(&icon.stable_id, icon.app_hidden)).cloned().collect::<Vec<_>>(),
             &self.cfg.tray_order,
             &self.cfg.tray_hidden,
-            crate::tray_mini_layout::icon_capacity(self.monitor.right - self.monitor.left, self.scale),
+            // The compact strip holds system controls only; every app icon is
+            // reachable behind its chevron. Saved visibility is not rewritten.
+            0,
         );
         self.tray_bar_keys = tray_bar.iter().map(|i| i.key).collect();
         self.tray_overflow_keys = tray_overflow.iter().map(|i| i.key).collect();
@@ -3230,7 +3233,9 @@ impl Dock {
                     }
                 }
                 WM_LBUTTONDOWN => {
-                    if let Some(key) = self.tray_popup.cell_at(x, y) {
+                    if let Some(direction) = self.tray_popup.page_at(x, y) {
+                        if self.tray_popup.change_page(direction) { self.show_tray_popup(); }
+                    } else if let Some(key) = self.tray_popup.cell_at(x, y) {
                         if self.tray_popup.stable_id(key).is_some() {
                             self.tray_press = Some(TrayPress { key, origin: TrayOrigin::Popup, screen_x, screen_y });
                             unsafe { SetCapture(hwnd); }
@@ -3976,10 +3981,13 @@ impl Dock {
 
     fn show_tray_popup(&mut self) {
         self.mini_calendar.hide();
-        let Some(anchor) = self.mini_tray.overflow_rect() else {
+        if self.mini_tray.overflow_rect().is_none() {
             self.hide_tray_popup();
             return;
-        };
+        }
+        // Attach to the island edge rather than covering its chevron.
+        let anchor = self.mini_tray.bounds();
+        unsafe { let _ = KillTimer(Some(self.hwnd), T_TRAY_COLLAPSE); }
         let icons = self.tray_overflow_views();
         if icons.is_empty() {
             self.hide_tray_popup();
@@ -4002,6 +4010,7 @@ impl Dock {
             self.scale,
             self.cfg.panel_shadow,
             self.cfg.glass_tint,
+            animations_enabled(),
         );
         if let Err(error) = result {
             trace!("tray overflow popup failed: {error:?}");
@@ -4015,8 +4024,8 @@ impl Dock {
         } else {
             self.tray_popup.set_hover(None);
         }
-        if self.tray_popup.open {
-            self.tray_popup.hide();
+        if self.tray_popup.begin_hide(&self.compositor, animations_enabled()) {
+            unsafe { SetTimer(Some(self.hwnd), T_TRAY_COLLAPSE, crate::tray_expand_layout::ANIM_MS + 30, None); }
         }
         self.tray_popup.set_drop_target(None);
     }
@@ -4137,8 +4146,7 @@ impl Dock {
                 match (target_id, target_rect) {
                     (Some(stable_id), Some(rect)) if target_key != key => Some(TrayDrop::Relative {
                         stable_id,
-                        after: screen_y > (rect.top + rect.bottom) / 2
-                            || (screen_y == (rect.top + rect.bottom) / 2 && screen_x >= (rect.left + rect.right) / 2),
+                        after: screen_x >= (rect.left + rect.right) / 2,
                         in_overflow: true,
                     }),
                     _ => None,
@@ -4247,6 +4255,8 @@ impl Dock {
         // Pop-ups are topmost. Hide both before an app opens its own menu or flyout.
         self.close_control_center();
         self.hide_tray_popup();
+        // An application's own menu must not be covered by our fading topmost window.
+        self.tray_popup.hide();
         self.set_tray_hover(None, false);
         let mut p = POINT::default();
         let _ = get_cursor_pos(&mut p);
@@ -6514,6 +6524,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     if d.control_center.open { d.cc_render(); }
                 },
                 T_TRAY_TIP => d.tray_tip_tick(),
+                T_TRAY_COLLAPSE => unsafe {
+                    let _ = KillTimer(Some(hwnd), T_TRAY_COLLAPSE);
+                    d.tray_popup.finish_hide();
+                },
                 T_FILES => unsafe {
                     let _ = KillTimer(Some(hwnd), T_FILES);
                     let query = d.launchpad.query.trim();

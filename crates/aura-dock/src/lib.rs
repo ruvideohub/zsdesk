@@ -71,6 +71,7 @@ mod tracker;
 mod tray;
 mod tray_policy;
 mod tray_compact;
+mod tray_expand_layout;
 mod mini_calendar;
 mod mini_calendar_logic;
 mod tray_mini;
