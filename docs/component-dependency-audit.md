@@ -17,7 +17,7 @@ Status snapshot: 2026-11-19, workspace `/home/user/zsdesk-github-checkout`. Scop
 | `crates/aura-fences-model` | Neutral domain/model crate for desktop layout and fence rules; consumed by Fences, not Explorer. |
 | `crates/aura-fences` | Binary package with target `Fences`; owns the desktop host, Fences resources, startup commands and lifecycle. Direct internal dependencies are `aura-core`, `aura-fences-model`, `aura-ui`, and `aura-windows`; no app-crate dependency. |
 | `crates/aura-explorer` | File manager. The former `src/desktop` host and direct model dependency are removed. Legacy desktop-host CLI arguments are rejected; menu actions locate adjacent `Fences.exe`. The `desktop` feature is packaging metadata only. |
-| `crates/aura-dock` | Separate panel companion. `widgets.exe` remains a child process of AuraDock; Fences does not launch Explorer or Dock. |
+| `crates/aura-dock` | Separate panel companion. Desktop cards run as a second process of the panel itself (`--component …`); there is no separate `widgets.exe`. Fences does not launch Explorer or Dock. |
 | `crates/aura-service` | Integrated suite launcher. It supervises Fences, AuraDock, and optionally AuraExplorer; it does not include their application code. |
 
 Fences stores its profile under `%APPDATA%\\AuraFences`, has portable mode and a one-time best-effort migration from older AuraExplorer/ZSDesk profile layouts. `crates/aura-fences/src/system_shell.rs` passes open targets to the system `explorer.exe`.

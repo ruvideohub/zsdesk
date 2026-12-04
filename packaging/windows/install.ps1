@@ -97,7 +97,7 @@ if ($Remove) {
     Remove-OwnShortcut $desktopLink $Dock
     # Only delete files exactly matching this installation receipt. Keep modified files,
     # scripts, licenses, the manifest and all unknown/user-owned files.
-    foreach ($name in @('AuraDock.exe','widgets.exe','AuraGallery.exe')) {
+    foreach ($name in @('AuraDock.exe','AuraGallery.exe')) {
         $path = Join-Path $Dir $name
         $record = $receipt.files.PSObject.Properties[$name]
         if ($record -and (Test-Path -LiteralPath $path -PathType Leaf)) {
@@ -120,7 +120,7 @@ if ($Dir.Equals($legacyDir, [StringComparison]::OrdinalIgnoreCase) -or (Test-Pat
 }
 $current = Get-DockStartup
 if ($null -ne $current -and -not (Test-OwnStartup $current)) { throw 'Запись AuraDock принадлежит другой установке и не изменена.' }
-$required = @('AuraDock.exe','widgets.exe','AuraGallery.exe')
+$required = @('AuraDock.exe','AuraGallery.exe')
 $manifestPath = Join-Path $Source 'manifest.json'
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Нет manifest.json: установка неполного набора запрещена.' }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json

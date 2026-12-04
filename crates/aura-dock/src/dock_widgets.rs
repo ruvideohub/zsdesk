@@ -266,7 +266,7 @@ impl Dock {
     /// Once a second: timers, screen time, live widgets, connector refreshes.
     pub(super) fn widget_tick(&mut self) {
         self.wtick += 1;
-        // The desktop clock is a process of its own (`widgets.exe`): keep it alive.
+        // The desktop clock runs in a second panel process (`--component`): keep it alive.
         self.supervise_clock();
         self.supervise_system();
         self.supervise_extras();

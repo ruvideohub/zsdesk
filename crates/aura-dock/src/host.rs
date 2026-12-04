@@ -1,8 +1,8 @@
-//! The desktop-widget host: the part of `widgets.exe` that draws on the desktop.
+//! The desktop-widget host: the part of the panel binary that draws on the desktop.
 //!
 //! Two widgets live here: the desktop clock card and the desktop load card (processor,
-//! memory, disk). Each is a window of its own process — `widgets.exe --component clock` and
-//! `widgets.exe --component system` — so a redraw problem or a hang on the desktop cannot
+//! memory, disk). Each is a window of its own process — `AuraDock.exe --component clock`
+//! and `AuraDock.exe --component system` — so a redraw problem or a hang on the desktop cannot
 //! take the panel, and the taskbar the panel stands in for, down with it.
 //!
 //! What this process does **not** do is write settings. It reads `config::Config` once, and
@@ -145,7 +145,7 @@ pub fn run_system(dock: Option<HWND>, kind: crate::desktop_system::Kind) -> Resu
 ///
 /// `dock` is the panel's window: the card posts its menu and drag requests there, and the
 /// process quits as soon as that window disappears. `None` (no panel handle on the command
-/// line) still draws the card — it is what a bare `widgets.exe` does — but then nothing can
+/// line) still draws the card — a host started without the panel does that — but then nothing can
 /// change its settings, so it also quits at once with a note.
 pub fn run_clock(dock: Option<HWND>) -> Result<()> {
     let Some((compositor, gfx, monitor, dpi, dock)) = prepare(dock)? else {

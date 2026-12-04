@@ -1,14 +1,15 @@
-//! Laminar Dock as a library, shared by the two executables built from this package.
+//! Laminar Dock as a library, shared by the panel and its desktop-card host process.
 //!
 //! - `AuraDock.exe` (`src/main.rs`) — the panel: icons, Launchpad, previews, the control
 //!   centre, the tray.
-//! - `widgets.exe` (`src/bin/widgets.rs`) — the desktop-widget host. Its first widget is the
-//!   desktop clock, which used to be a window inside the panel's own process: a hang or a
-//!   redraw problem on the desktop must not take the panel (and the taskbar it replaces)
-//!   down with it. Widget faces are drawn by the same code in all three places — the panel,
-//!   Launchpad and the desktop — which is why this is a library and not a copy.
+//! - `AuraDock.exe --component <name>` — the desktop-card host, a second process of the
+//!   same binary. Its first widget is the desktop clock, which used to be a window inside
+//!   the panel's own process: a hang or a redraw problem on the desktop must not take the
+//!   panel (and the taskbar it replaces) down with it. Widget faces are drawn by the same
+//!   code in all three places — the panel, Launchpad and the desktop — which is why this
+//!   is a library and not a copy.
 //!
-//! The panel stays the single writer of the settings file: `widgets.exe` only reads it and
+//! The panel stays the single writer of the settings file: a card host only reads it and
 //! reports changes by posting the messages the card has always posted, now across processes.
 #![cfg_attr(not(debug_assertions), allow(dead_code))]
 
@@ -183,9 +184,19 @@ pub fn run() -> Result<()> {
     }
     leave_install_folder();
 
-    // `--component clock --dock <hwnd>`: the same binary standing in for `widgets.exe` when
-    // that file is missing (an installation updated by copying just the panel).
+    // `--component clock --dock <hwnd>`: a second process of this same binary hosts a
+    // desktop card — the role the removed `widgets.exe` used to play.
     if let Some(component) = component_arg(&args) {
+        // One card per process, one lock per card: a second copy of the same component
+        // exits quietly instead of drawing it twice.
+        unsafe {
+            let name = windows::core::HSTRING::from(format!("Local\\AuraExplorer.Widgets.{component}"));
+            let mutex = CreateMutexW(None, false, &name);
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                return Ok(());
+            }
+            std::mem::forget(mutex);
+        }
         return match component.as_str() {
             "clock" => host::run_clock(dock_arg(&args)),
             "system" => host::run_system(dock_arg(&args), desktop_system::Kind::System),
@@ -282,50 +293,6 @@ pub fn run() -> Result<()> {
     dpi_aware();
     composition_apartment()?;
     dock::run(opts, started)
-}
-
-/// The desktop-widget host: `widgets.exe`.
-///
-/// It hosts the desktop clock card (`--component clock`, the default) and the desktop load
-/// card (`--component system`). Each takes its own single-instance lock, so a second copy of
-/// one card exits quietly instead of drawing it twice, and a card quits when the panel that
-/// started it is gone.
-pub fn run_widgets() -> Result<()> {
-    migrate_profile_or_report()?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if std::env::var_os("USERPROFILE").is_some() {
-        leave_install_folder();
-    }
-    let mut dock = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--dock" {
-            dock = it.next().and_then(|v| parse_hwnd(v));
-        }
-    }
-    // One card per process, and one lock per card: the clock and the load card are two
-    // processes of this same program, so a lock shared by both would keep the second card
-    // from ever appearing.
-    let component = component_arg(&args).unwrap_or_else(|| "clock".to_string());
-    unsafe {
-        let name = windows::core::HSTRING::from(format!("Local\\AuraExplorer.Widgets.{component}"));
-        let mutex = CreateMutexW(None, false, &name);
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            // Another widgets.exe is already drawing this card: nothing to do.
-            return Ok(());
-        }
-        std::mem::forget(mutex);
-    }
-    match component.as_str() {
-        "system" => host::run_system(dock, desktop_system::Kind::System),
-        "network" => host::run_system(dock, desktop_system::Kind::Network),
-        "battery" => host::run_system(dock, desktop_system::Kind::Battery),
-        "calendar" => host::run_system(dock, desktop_system::Kind::Calendar),
-        "weather" => host::run_system(dock, desktop_system::Kind::Weather),
-        "radio" => host::run_system(dock, desktop_system::Kind::Radio),
-        "power" => host::run_system(dock, desktop_system::Kind::Power),
-        _ => host::run_clock(dock),
-    }
 }
 
 /// `--component <name>` from the command line.

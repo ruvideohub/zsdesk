@@ -14,7 +14,7 @@ if ($Fences) {
 
 if ($Package) {
     # Упаковщик сам соберает всё, что описано в packaging/bundle.json
-    # (AuraDock.exe, widgets.exe, AuraGallery.exe), разложит набор и сделает zip.
+    # (AuraDock.exe, AuraGallery.exe), разложит набор и сделает zip.
     $runner = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
     & $runner -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'scripts\package.ps1')
     exit $LASTEXITCODE
@@ -28,7 +28,6 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Host ''
 Write-Host 'Готово:' -ForegroundColor Green
 Write-Host '  target\release\AuraDock.exe    панель и лаунчпад'
-Write-Host '  target\release\widgets.exe     виджеты'
 Write-Host '  target\release\AuraGallery.exe галерея обоев (её же открывает меню дока)'
 if ($Fences) { Write-Host '  target\release\Fences.exe      ограждения' }
 Write-Host ''

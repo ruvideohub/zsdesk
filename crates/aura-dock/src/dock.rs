@@ -823,11 +823,11 @@ struct Dock {
     /// Ticks of the widget timer (seconds).
     wtick: u64,
     /// The Start button's four panes, and whether they're spread (hovered).
-    /// The desktop clock card, hosted by `widgets.exe` in its own process.
+    /// The desktop clock card, hosted by a second process of the panel (`--component clock`).
     clock_host: Option<std::process::Child>,
     /// When the card may be started again after it died (never on a tight loop).
     clock_retry_at: Instant,
-    /// The desktop load card (processor, memory, disk), also hosted by `widgets.exe`.
+    /// The desktop load card (processor, memory, disk), likewise a second panel process.
     system_host: Option<std::process::Child>,
     /// When the load card may be started again after it died.
     system_retry_at: Instant,
@@ -6957,10 +6957,10 @@ impl Dock {
 
     /// Start, stop or restart the desktop clock card from the current settings.
     ///
-    /// The card is a window of `widgets.exe` — its own process — since 0.3.19: a redraw
-    /// problem or a hang on the desktop must not take the panel with it. The panel is still
-    /// the single writer of the settings, and it is still the one that draws the card's menu;
-    /// the card only reports that it was dragged or right-clicked.
+    /// The card is a window of a second process of the panel (`--component clock`) since
+    /// 0.3.19: a redraw problem or a hang on the desktop must not take the panel with it.
+    /// The panel is still the single writer of the settings, and it is still the one that
+    /// draws the card's menu; the card only reports that it was dragged or right-clicked.
     fn restart_clock(&mut self) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -6976,17 +6976,10 @@ impl Dock {
             return;
         }
         let Ok(panel) = std::env::current_exe() else { return };
-        // `widgets.exe` sits next to the panel; without it (an installation updated by
-        // copying just the panel) the panel hosts the card in a second process of its own,
-        // through the same code.
-        let (exe, as_component) = match panel.parent().map(|d| d.join("widgets.exe")).filter(|p| p.is_file()) {
-            Some(widgets) => (widgets, false),
-            None => (panel, true),
-        };
-        let mut command = std::process::Command::new(exe);
-        if as_component {
-            command.arg("--component").arg("clock");
-        }
+        // The card runs in a second process of the panel itself, so a hang on the desktop
+        // cannot take the panel with it.
+        let mut command = std::process::Command::new(panel);
+        command.arg("--component").arg("clock");
         let child = command
             .arg("--dock")
             .arg(format!("{:#x}", self.hwnd.0 as isize))
@@ -6997,7 +6990,7 @@ impl Dock {
         match child {
             Ok(child) => {
                 self.clock_host = Some(child);
-                trace!("desktop clock: hosted by widgets.exe (pid {})", self.clock_host.as_ref().map(|c| c.id()).unwrap_or(0));
+                trace!("desktop clock: hosted by the panel component (pid {})", self.clock_host.as_ref().map(|c| c.id()).unwrap_or(0));
             }
             Err(error) => trace!("desktop clock unavailable: {error:?}"),
         }
@@ -7024,9 +7017,9 @@ impl Dock {
 
     /// Start, stop or restart the desktop load card from the current settings.
     ///
-    /// Like the clock, it is a window of `widgets.exe` — a process of its own — so a slow
-    /// reading of the processor cannot stall the panel. The panel is still the only writer of
-    /// the settings and the only thing that draws the card's menu.
+    /// Like the clock, it runs in a second process of the panel — so a slow reading of the
+    /// processor cannot stall the panel. The panel is still the only writer of the settings
+    /// and the only thing that draws the card's menu.
     fn restart_system(&mut self) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -7041,13 +7034,7 @@ impl Dock {
             return;
         }
         let Ok(panel) = std::env::current_exe() else { return };
-        // `widgets.exe` next to the panel, or the panel itself as that same program (an
-        // installation updated by copying just the panel).
-        let exe = match panel.parent().map(|d| d.join("widgets.exe")).filter(|p| p.is_file()) {
-            Some(widgets) => widgets,
-            None => panel,
-        };
-        let mut command = std::process::Command::new(exe);
+        let mut command = std::process::Command::new(panel);
         // Both pick their card from `--component`; without the flag they draw the clock.
         command.arg("--component").arg("system");
         let child = command
@@ -7060,7 +7047,7 @@ impl Dock {
         match child {
             Ok(child) => {
                 self.system_host = Some(child);
-                trace!("desktop load card: hosted by widgets.exe (pid {})", self.system_host.as_ref().map(|c| c.id()).unwrap_or(0));
+                trace!("desktop load card: hosted by the panel component (pid {})", self.system_host.as_ref().map(|c| c.id()).unwrap_or(0));
             }
             Err(error) => trace!("desktop load card unavailable: {error:?}"),
         }
@@ -7091,9 +7078,8 @@ impl Dock {
         let enabled = match index { 0 => self.cfg.desktop_network, 1 => self.cfg.desktop_battery, 2 => self.cfg.desktop_calendar, 3 => false, 4 => self.cfg.desktop_weather, 5 => self.cfg.desktop_radio, 6 => self.cfg.desktop_power, _ => false };
         if !enabled { return; }
         let Ok(panel) = std::env::current_exe() else { return };
-        let exe = panel.parent().map(|d| d.join("widgets.exe")).filter(|p| p.is_file()).unwrap_or(panel);
         let component = match index { 0 => "network", 1 => "battery", 2 => "calendar", 3 => return, 4 => "weather", 5 => "radio", 6 => "power", _ => return };
-        match std::process::Command::new(exe).arg("--component").arg(component)
+        match std::process::Command::new(panel).arg("--component").arg(component)
             .arg("--dock").arg(format!("{:#x}", self.hwnd.0 as isize))
             .arg("--parent").arg(std::process::id().to_string())
             .creation_flags(0x0800_0000).spawn() {

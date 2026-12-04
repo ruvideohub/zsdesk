@@ -2,7 +2,7 @@
 //! card — the second desktop widget, next to the clock.
 //!
 //! It is built exactly like the clock card (`desktop_clock.rs`): a window of its own process
-//! (`widgets.exe --component system`), never topmost, never taking the keyboard focus, sitting
+//! (`AuraDock.exe --component system`), never topmost, never taking the keyboard focus, sitting
 //! above the wallpaper and below application windows. It is its own settings dialog too:
 //! right-click asks the panel for the card's menu, dragging moves it, and the panel — the one
 //! writer of the settings — saves the spot and restarts this process.

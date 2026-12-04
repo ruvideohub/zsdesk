@@ -178,7 +178,7 @@ $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
     $entries = @($archive.Entries | ForEach-Object { $_.FullName })
     if ($entries.Count -ne $files.Count + 1) { throw 'Fences ZIP file count mismatch' }
-    foreach ($forbidden in @('AuraExplorer.exe','AuraDock.exe','AuraService.exe','auraservice.exe','widgets.exe')) {
+    foreach ($forbidden in @('AuraExplorer.exe','AuraDock.exe','AuraService.exe','auraservice.exe')) {
         if ($entries -contains $forbidden) { throw "Standalone Fences ZIP contains forbidden application: $forbidden" }
     }
     if (-not ($entries -contains 'Fences.exe') -or -not ($entries -contains 'manifest.json')) { throw 'Fences executable or manifest is missing from ZIP' }

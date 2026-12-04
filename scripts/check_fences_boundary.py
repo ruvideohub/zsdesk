@@ -118,13 +118,13 @@ for path in (ROOT / "crates" / "aura-dock" / "src").rglob("*.rs"):
         fail(f"Dock has a direct Fences launch/dependency reference: {path}")
 install_helper = read(ROOT / "packaging" / "windows" / "install.ps1")
 aura_installer = read(ROOT / "packaging" / "windows" / "aura.iss")
-if "@('AuraDock.exe','widgets.exe','AuraGallery.exe')" not in install_helper:
+if "@('AuraDock.exe','AuraGallery.exe')" not in install_helper:
     fail("Dock script must require and remove only its own executables")
 if "'Fences.lnk'" in install_helper or "'AuraDock', 'aura-dock', 'Fences', 'widgets'" in install_helper:
     fail("Dock installer must not manage Fences shortcuts or processes")
 if 'Source: "{#SourceDir}\\Fences.exe"' in aura_installer or 'Name: "{group}\\Fences"' in aura_installer:
     fail("Dock installer must not install Fences")
-if 'CloseApplicationsFilter=AuraDock.exe,widgets.exe' not in aura_installer:
+if 'CloseApplicationsFilter=AuraDock.exe,AuraGallery.exe' not in aura_installer:
     fail("Dock installer must not close Fences")
 if 'AppId={{B7C0F4C2-6E1B-4E52-9E4E-6A0F1C2D3A41}' in aura_installer:
     fail("Dock installer must not adopt the old combined product uninstall log")

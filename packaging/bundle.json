@@ -17,18 +17,6 @@
       "required": true
     },
     {
-      "name": "widgets.exe",
-      "role": "widgets",
-      "title": "Виджеты рабочего стола",
-      "note": "Часы и карточка нагрузки. Пока поднимается панелью и живёт, пока она жива.",
-      "source": {
-        "kind": "cargo",
-        "package": "aura-dock",
-        "bin": "widgets"
-      },
-      "required": true
-    },
-    {
       "name": "AuraGallery.exe",
       "role": "gallery",
       "title": "Галерея обоев",

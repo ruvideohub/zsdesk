@@ -1,6 +1,6 @@
 # Самостоятельные пакеты Dock и Fences
 
-`packaging/bundle.json` описывает **только** AuraDock: `AuraDock.exe`, `widgets.exe`, установочные скрипты, лицензии и manifest. `scripts/package.ps1` собирает `AuraDock-*-setup.exe` и архив. Dock запускает свои виджеты, но не Fences. Папка по умолчанию — `%LOCALAPPDATA%\Programs\AuraDock`.
+`packaging/bundle.json` описывает **только** AuraDock: `AuraDock.exe`, `AuraGallery.exe`, установочные скрипты, лицензии и manifest. `scripts/package.ps1` собирает `AuraDock-*-setup.exe` и архив. Dock запускает свои виджеты, но не Fences. Папка по умолчанию — `%LOCALAPPDATA%\Programs\AuraDock`.
 
 Fences поставляется отдельно: `scripts/package-fences.ps1`, `Fences-*-setup.exe` и отдельный архив. Его папка по умолчанию — `%LOCALAPPDATA%\Programs\Fences`. У Fences собственный необязательный автозапуск; установка или удаление Dock его не меняет. Если Fences появляется при входе, проверьте его собственную настройку автозапуска и старые записи в Windows — автоматически удалять их нельзя.
 
