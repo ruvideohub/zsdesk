@@ -13,6 +13,7 @@ pub enum Hit {
     Icon(u64),
     Overflow,
     Control,
+    Language,
     Clock,
 }
 
@@ -347,7 +348,14 @@ impl MiniTray {
             }
             x += slot;
         }
-        // The language is a read-only label, separate from the quick settings button.
+        // Keep the non-activating language button distinct from quick settings.
+        let lw = layout::LANGUAGE * s;
+        self.cells.push((rect(x, 0.0, lw, h), Hit::Language));
+        let (bg, _, _) = ui::rounded(c, lw, h - 4.0 * s, 7.0 * s, ui::theme::fill_2())?;
+        bg.SetOffset(ui::v3(x, 2.0 * s, 0.0))?;
+        bg.SetOpacity(0.0)?;
+        root.Children()?.InsertAtTop(&bg)?;
+        self.highlights.push((Hit::Language, bg));
         let language = c.CreateContainerVisual()?;
         language.SetSize(ui::v2(layout::LANGUAGE * s, h))?;
         language.SetOffset(ui::v3(x, 0.0, 0.0))?;
@@ -396,29 +404,56 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> RECT {
     }
 }
 
-/// ISO language of the foreground thread's current input locale, if Windows can
-/// identify it. Transient IME LANGIDs are intentionally not treated as locales.
+/// Find the actual keyboard focus inside the foreground window. Some apps use a
+/// different thread for the outer frame, so its layout need not be the input layout.
+fn foreground_input() -> Option<(HWND, isize)> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.0.is_null() {
+            return None;
+        }
+        let thread = GetWindowThreadProcessId(front, None);
+        if thread == 0 {
+            return None;
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let target = if GetGUIThreadInfo(thread, &mut info).is_ok() && !info.hwndFocus.0.is_null() {
+            info.hwndFocus
+        } else {
+            front
+        };
+        let target_thread = GetWindowThreadProcessId(target, None);
+        if target_thread == 0 {
+            return None;
+        }
+        let hkl = GetKeyboardLayout(target_thread);
+        if hkl.0.is_null() {
+            return None;
+        }
+        Some((target, hkl.0 as isize))
+    }
+}
+
+/// Input language of the focused thread. Transient IME identifiers are not stable
+/// language identifiers and must not be reported as though they were.
 pub fn foreground_language() -> Option<String> {
     use windows::core::PCWSTR;
     use windows::Win32::Globalization::{
         GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SISO639LANGNAME2,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let (_, hkl) = foreground_input()?;
+    let langid = (hkl as usize & 0xffff) as u32;
+    if !layout::usable_language_id(langid) {
+        return None;
+    }
     unsafe {
-        let window = GetForegroundWindow();
-        if window.0.is_null() {
-            return None;
-        }
-        let thread = GetWindowThreadProcessId(window, None);
-        if thread == 0 {
-            return None;
-        }
-        let hkl = GetKeyboardLayout(thread);
-        let langid = (hkl.0 as usize & 0xffff) as u32;
-        if !layout::usable_language_id(langid) {
-            return None;
-        }
         let mut locale = [0u16; 85];
         if LCIDToLocaleName(langid, Some(&mut locale), 0) <= 1 {
             return None;
@@ -434,5 +469,40 @@ pub fn foreground_language() -> Option<String> {
         }
         let value = String::from_utf16(&code[..(n as usize - 1)]).ok()?;
         layout::language_label(&value)
+    }
+}
+
+/// A user click requests the next installed layout on the focused window.
+/// This is a request, not a guarantee (e.g. elevated apps can reject it), so
+/// the label is only changed by the next actual read, never optimistically.
+pub fn switch_foreground_language() -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_INPUTLANGCHANGEREQUEST};
+    let Some((window, current)) = foreground_input() else {
+        return false;
+    };
+    unsafe {
+        let count = GetKeyboardLayoutList(None);
+        if count < 2 || count > 1024 {
+            return false;
+        }
+        let mut layouts = vec![HKL::default(); count as usize];
+        let copied = GetKeyboardLayoutList(Some(&mut layouts));
+        if copied < 2 {
+            return false;
+        }
+        layouts.truncate((copied as usize).min(layouts.len()));
+        let ids: Vec<isize> = layouts.iter().map(|h| h.0 as isize).collect();
+        let Some(next) = layout::next_layout(&ids, current) else {
+            return false;
+        };
+        PostMessageW(
+            Some(window),
+            WM_INPUTLANGCHANGEREQUEST,
+            WPARAM(0),
+            LPARAM(next),
+        )
+        .is_ok()
     }
 }

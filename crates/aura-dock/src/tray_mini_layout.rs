@@ -32,6 +32,19 @@ pub fn language_label(code: &str) -> Option<String> {
     (label.len() == 3 && label.bytes().all(|b| b.is_ascii_uppercase())).then_some(label)
 }
 
+/// Cycle only layouts Windows actually returned; no switch with fewer than two.
+pub fn next_layout(layouts: &[isize], current: isize) -> Option<isize> {
+    if layouts.len() < 2 {
+        return None;
+    }
+    let next = layouts
+        .iter()
+        .position(|&layout| layout == current)
+        .map(|i| (i + 1) % layouts.len())
+        .unwrap_or(0);
+    Some(layouts[next])
+}
+
 /// Time displayed in the always-visible system strip. Preferences are shared
 /// with the existing clock and never modify them.
 pub fn clock(hour: u16, minute: u16, second: u16, hour12: bool, seconds: bool) -> String {
@@ -74,6 +87,14 @@ mod tests {
         assert_eq!(language_label(""), None);
         assert_eq!(language_label("en-US"), None);
         assert_eq!(language_label("рyс"), None);
+    }
+    #[test]
+    fn cycles_installed_layouts_without_switching_a_single_one() {
+        assert_eq!(next_layout(&[], 1), None);
+        assert_eq!(next_layout(&[1], 1), None);
+        assert_eq!(next_layout(&[1, 2, 3], 1), Some(2));
+        assert_eq!(next_layout(&[1, 2, 3], 3), Some(1));
+        assert_eq!(next_layout(&[1, 2], 9), Some(1));
     }
     #[test]
     fn clock_obeys_existing_preferences() {

@@ -3135,6 +3135,11 @@ impl Dock {
                                 self.tray_click(key, crate::tray::Click::Left);
                             },
                             Hit::Overflow => if self.tray_popup.open { self.hide_tray_popup() } else { self.show_tray_popup() },
+                            Hit::Language => {
+                                if !crate::tray_mini::switch_foreground_language() {
+                                    trace!("input language switch request not sent");
+                                }
+                            },
                             Hit::Control | Hit::Clock => self.toggle_control_center(),
                         }
                     }
