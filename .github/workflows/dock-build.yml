@@ -392,6 +392,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           target/dock-mini-tray-tests.exe
           exit $LASTEXITCODE
+      - name: Compact dock policy tests
+        shell: pwsh
+        working-directory: aura
+        run: |
+          rustc --edition 2021 --test crates/aura-dock/src/thin_dock_policy.rs -o target/dock-thin-tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          target/dock-thin-tests.exe
+          exit $LASTEXITCODE
       - name: Expanded tray pagination tests
         shell: pwsh
         working-directory: aura

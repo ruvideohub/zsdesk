@@ -76,6 +76,7 @@ mod mini_calendar;
 mod mini_calendar_logic;
 mod tray_mini;
 mod tray_mini_layout;
+mod thin_dock_policy;
 mod tray_strip;
 mod ui;
 mod updater;

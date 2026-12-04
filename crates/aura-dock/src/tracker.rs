@@ -23,6 +23,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::dock::WM_APP_RESCAN;
 
+const WS_MAXIMIZE_RAW: u32 = 0x0100_0000;
+const WS_CHILD_RAW: u32 = 0x4000_0000;
+thread_local! {
+    /// Placement events are noisy; only maximization changes or a maximized window moving
+    /// monitors are worth a scan. Seeded by install_hooks on this UI thread.
+    static MAXIMIZED_WINDOWS: std::cell::RefCell<crate::thin_dock_policy::MaximizedWindows> =
+        std::cell::RefCell::new(crate::thin_dock_policy::MaximizedWindows::default());
+}
+
 #[derive(Clone, Debug)]
 pub struct Win {
     pub hwnd: HWND,
@@ -49,6 +58,8 @@ static NOTIFY: AtomicIsize = AtomicIsize::new(0);
 /// arrive on this thread through its message loop).
 pub fn install_hooks(notify: HWND) -> Vec<HWINEVENTHOOK> {
     NOTIFY.store(notify.0 as isize, Ordering::Relaxed);
+    MAXIMIZED_WINDOWS.with(|seen| seen.borrow_mut().clear());
+    seed_maximized_windows();
     let ranges = [
         (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
         (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
@@ -56,6 +67,8 @@ pub fn install_hooks(notify: HWND) -> Vec<HWINEVENTHOOK> {
         (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
         (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
+        (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+        (EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY),
     ];
     ranges
         .iter()
@@ -63,6 +76,21 @@ pub fn install_hooks(notify: HWND) -> Vec<HWINEVENTHOOK> {
             SetWinEventHook(*a, *b, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
         })
         .collect()
+}
+
+fn seed_maximized_windows() {
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_MAXIMIZE_RAW != 0 {
+            let monitor = unsafe { windows::Win32::Graphics::Gdi::MonitorFromWindow(hwnd, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL) };
+            let windows = unsafe { &mut *(data.0 as *mut Vec<(isize, isize)>) };
+            windows.push((hwnd.0 as isize, monitor.0 as isize));
+        }
+        true.into()
+    }
+    let mut maximized = Vec::new();
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut maximized as *mut Vec<_> as isize)) };
+    MAXIMIZED_WINDOWS.with(|seen| seen.borrow_mut().seed(maximized));
 }
 
 unsafe extern "system" fn on_event(
@@ -77,8 +105,31 @@ unsafe extern "system" fn on_event(
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
         return;
     }
-    // Only top-level windows matter (child controls show and hide constantly).
-    if event != EVENT_SYSTEM_FOREGROUND && GetAncestor(hwnd, GA_ROOT) != hwnd {
+    let placement = event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_OBJECT_DESTROY;
+    if !placement && event != EVENT_SYSTEM_FOREGROUND && GetAncestor(hwnd, GA_ROOT) != hwnd {
+        return;
+    }
+    // Top-level location changes also arrive for every pixel of drags. Read the style,
+    // then pass on only a maximize/restore or a maximized window moving monitors.
+    let pass = match event {
+        EVENT_OBJECT_DESTROY => MAXIMIZED_WINDOWS.with(|seen| seen.borrow_mut().remove(hwnd.0 as isize)),
+        EVENT_OBJECT_LOCATIONCHANGE => {
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+            if style & WS_CHILD_RAW != 0 {
+                false
+            } else {
+                let maximized = style & WS_MAXIMIZE_RAW != 0;
+                let monitor = if maximized {
+                    unsafe { windows::Win32::Graphics::Gdi::MonitorFromWindow(hwnd, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL) }.0 as isize
+                } else {
+                    0
+                };
+                MAXIMIZED_WINDOWS.with(|seen| seen.borrow_mut().observe(hwnd.0 as isize, maximized, monitor))
+            }
+        }
+        _ => true,
+    };
+    if !pass {
         return;
     }
     let target = HWND(NOTIFY.load(Ordering::Relaxed) as _);

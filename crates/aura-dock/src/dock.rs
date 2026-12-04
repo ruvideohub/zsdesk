@@ -400,10 +400,11 @@ struct Geo {
 }
 
 impl Geo {
-    fn new(items: &[Item], cfg: &Config, scale: f32, win_w: f32, top: bool) -> Self {
-        let b = cfg.icon_size * scale;
-        let m = if cfg.magnify { cfg.magnified_size * scale } else { b };
-        let (g, p) = (cfg.icon_spacing * scale, cfg.padding * scale);
+    fn new(items: &[Item], cfg: &Config, scale: f32, win_w: f32, top: bool, compact_height: Option<f32>) -> Self {
+        let (base, padding) = compact_height.map(crate::thin_dock_policy::compact_metrics).unwrap_or((cfg.icon_size, cfg.padding));
+        let b = base * scale;
+        let m = if cfg.magnify { (cfg.magnified_size * scale).max(b) } else { b };
+        let (g, p) = (cfg.icon_spacing * scale, padding * scale);
         let sep_w = 13.0 * scale + g;
         let shelf_h = b + 2.0 * p;
         let r = (cfg.corner_radius * scale).min(shelf_h / 2.0);
@@ -716,6 +717,8 @@ struct Dock {
     fg: HWND,
     /// Set while the panel is hidden because a full-screen app is in front.
     hidden_for_fullscreen: bool,
+    /// Temporary per-monitor compact geometry, never persisted to config.
+    compact_for_maximized: bool,
     /// Windows changed light/dark: repaint everything on the next tick.
     retheme_pending: bool,
     resolved: HashMap<String, Option<String>>,
@@ -1340,7 +1343,11 @@ impl Dock {
 
     fn rebuild(&mut self) -> Result<()> {
         trace!("rebuild: {} items on monitor ({}, {})-({}, {}) scale {}", self.items.len(), self.monitor.left, self.monitor.top, self.monitor.right, self.monitor.bottom, self.scale);
-        self.geo = Geo::new(&self.items, &self.cfg, self.scale, (self.monitor.right - self.monitor.left) as f32, self.panel_top);
+        let compact_height = self.compact_for_maximized.then(|| {
+            if self.mini_tray.visible { let r=self.mini_tray.bounds(); ((r.bottom-r.top) as f32 / self.scale.max(0.01)).min(36.0) }
+            else { crate::tray_mini_layout::HEIGHT }
+        });
+        self.geo = Geo::new(&self.items, &self.cfg, self.scale, (self.monitor.right - self.monitor.left) as f32, self.panel_top, compact_height);
         self.place_window()?;
         let c = self.compositor.clone();
         let dot_items = self.items.clone();
@@ -1879,6 +1886,36 @@ impl Dock {
 
     // ---------------------------------------------------------------- windows
 
+    /// Use the taskbar-window snapshot, not focus, so our own popups do not
+    /// undo compact mode. MonitorFromWindow keeps independent displays separate.
+    fn update_compact_state(&mut self) -> bool {
+        if self.hovering || self.press.is_some() || self.drag.is_some() || self.tray_drag.is_some()
+            || self.mini_press.is_some() || self.menu_open || self.launchpad.open
+            || self.control_center.open || self.mini_calendar.open || self.tray_popup.open || self.tucked {
+            return false;
+        }
+        let wanted = self.windows.iter().any(|w| unsafe {
+            use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+            let m = MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let same = GetMonitorInfoW(m, &mut info).as_bool() && info.rcMonitor == self.monitor;
+            crate::thin_dock_policy::compact_for_window(IsZoomed(w.hwnd).as_bool(), IsWindowVisible(w.hwnd).as_bool(), IsIconic(w.hwnd).as_bool(), same)
+        });
+        if wanted == self.compact_for_maximized { return false; }
+        self.compact_for_maximized = wanted;
+        trace!("compact dock for maximized window: {wanted}");
+        true
+    }
+
+    /// Update the reserved strip once per transition; cache in taskbar::appbar
+    /// prevents a feedback loop from Shell position notifications.
+    fn update_compact_reservation(&mut self) {
+        if !self.integrate { return; }
+        let assigned = taskbar::appbar(self.hwnd, self.monitor, self.reserve_height(), !self.cfg.auto_hide,
+            self.panel_top, &mut self.appbar_edge, &mut self.appbar_rect);
+        self.use_floor(assigned);
+    }
+
     fn rescan(&mut self) {
         let t = Instant::now();
         self.windows = self.tracker.scan();
@@ -1903,8 +1940,10 @@ impl Dock {
                 self.running_order.push(a);
             }
         }
+        let compact_changed = self.update_compact_state();
         let t = Instant::now();
-        self.refresh(false);
+        self.refresh(compact_changed);
+        if compact_changed { self.update_compact_reservation(); }
         self.last_refresh_ms = t.elapsed().as_secs_f64() * 1000.0;
     }
 
@@ -6598,6 +6637,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                     // Some games go full screen without a foreground event.
                     d.update_fullscreen();
+                    // Maximize/restore does not always emit a usable WinEvent.
+                    if d.update_compact_state() {
+                        d.refresh(true);
+                        d.update_compact_reservation();
+                    }
                 }
                 T_LP_HOLD => unsafe {
                     let _ = KillTimer(Some(hwnd), T_LP_HOLD);
@@ -7387,7 +7431,7 @@ pub fn run(opts: Options, started: Instant) -> Result<()> {
             hwnd,
             opts: opts.clone(),
             started,
-            geo: Geo::new(&[], &cfg, scale, (monitor.right - monitor.left) as f32, false),
+            geo: Geo::new(&[], &cfg, scale, (monitor.right - monitor.left) as f32, false, None),
             cfg,
             icon_shape_seen: aura_core::icon_shape::current(),
             monitor,
@@ -7434,6 +7478,7 @@ pub fn run(opts: Options, started: Instant) -> Result<()> {
             running_order: Vec::new(),
             fg: HWND::default(),
             hidden_for_fullscreen: false,
+            compact_for_maximized: false,
             retheme_pending: false,
             resolved: HashMap::new(),
             hovering: false,
