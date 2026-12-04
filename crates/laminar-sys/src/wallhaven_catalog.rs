@@ -9,6 +9,11 @@ pub struct Wallpaper {
     pub width: u32,
     pub height: u32,
     extension: &'static str,
+    pub views: u64,
+    pub favorites: u64,
+    pub file_size: u64,
+    pub uploader: String,
+    pub tags: Vec<String>,
 }
 impl Wallpaper {
     pub fn id(&self) -> &str { &self.id }
@@ -23,22 +28,38 @@ impl Wallpaper {
     pub fn source_url(&self) -> String { format!("https://wallhaven.cc/w/{}", self.id) }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category { All, General, Anime, People }
 impl Category {
     fn bits(self) -> &'static str {
         match self { Self::All => "111", Self::General => "100", Self::Anime => "010", Self::People => "001" }
     }
 }
-#[derive(Clone, Copy, Debug)]
-pub enum Order { Recent, Random }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order { Recent, Random, Views, Favorites }
 
-fn search_url(query: &str, category: Category, order: Order, page: u32) -> Result<String, &'static str> {
+/// Preset resolution filters offered by the gallery sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution { R1920x1080, R2560x1440, R3840x2160 }
+impl Resolution {
+    fn bits(self) -> &'static str { match self { Self::R1920x1080=>"1920x1080", Self::R2560x1440=>"2560x1440", Self::R3840x2160=>"3840x2160" } }
+}
+/// Preset aspect-ratio filters offered by the gallery sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ratio { R16x9, R21x9, R16x10 }
+impl Ratio {
+    fn bits(self) -> &'static str { match self { Self::R16x9=>"16x9", Self::R21x9=>"21x9", Self::R16x10=>"16x10" } }
+}
+
+fn search_url(query: &str, category: Category, order: Order, page: u32, resolution: Option<Resolution>, ratio: Option<Ratio>) -> Result<String, &'static str> {
     // Never allow a query to change our SFW filter or introduce extra parameters.
     if query.chars().count() > 256 || query.chars().any(char::is_control) { return Err("Invalid search"); }
     if !(1..=1000).contains(&page) { return Err("Invalid page"); }
-    let sorting = match order { Order::Recent => "date_added", Order::Random => "random" };
-    Ok(format!("https://wallhaven.cc/api/v1/search?purity=100&categories={}&sorting={}&page={}&q={}", category.bits(), sorting, page, crate::http::encode(query)))
+    let sorting = match order { Order::Recent => "date_added", Order::Random => "random", Order::Views => "views", Order::Favorites => "favorites" };
+    let mut url = format!("https://wallhaven.cc/api/v1/search?purity=100&categories={}&sorting={}&page={}&q={}", category.bits(), sorting, page, crate::http::encode(query));
+    if let Some(r) = resolution { url.push_str("&resolutions="); url.push_str(r.bits()); }
+    if let Some(r) = ratio { url.push_str("&ratios="); url.push_str(r.bits()); }
+    Ok(url)
 }
 
 fn parse_entry(v: &Value) -> Option<Wallpaper> {
@@ -50,7 +71,19 @@ fn parse_entry(v: &Value) -> Option<Wallpaper> {
     let width=u32::try_from(v["dimension_x"].as_u64()?).ok()?;
     let height=u32::try_from(v["dimension_y"].as_u64()?).ok()?;
     if width==0 || height==0 || width>32768 || height>32768 { return None; }
-    Some(Wallpaper {id:id.into(),category:category.into(),width,height,extension})
+    // Display metadata is optional: absent or malformed values degrade to zeros
+    // rather than dropping the wallpaper. Every string is bounded.
+    let views=v["views"].as_u64().unwrap_or(0).min(1_000_000_000);
+    let favorites=v["favorites"].as_u64().unwrap_or(0).min(1_000_000_000);
+    let file_size=v["file_size"].as_u64().unwrap_or(0).min(1<<40);
+    let uploader=v["uploader"]["username"].as_str().unwrap_or("")
+        .chars().filter(|c|!c.is_control()).take(40).collect();
+    let tags=v["tags"].as_array().map(|list|list.iter()
+        .filter_map(|t|t["name"].as_str())
+        .map(|t|t.chars().filter(|c|!c.is_control()).take(24).collect::<String>())
+        .filter(|t|!t.is_empty())
+        .take(8).collect()).unwrap_or_default();
+    Some(Wallpaper {id:id.into(),category:category.into(),width,height,extension,views,favorites,file_size,uploader,tags})
 }
 
 /// Reject malformed responses and cap processed results even if a server sends too many.
@@ -60,8 +93,8 @@ fn parse_response(v: &Value) -> Result<Vec<Wallpaper>, &'static str> {
 }
 
 /// Fetch a single page (up to 24), without an account or API key. No image is downloaded.
-pub fn search(query: &str, category: Category, order: Order, page: u32) -> Result<Vec<Wallpaper>, String> {
-    let url=search_url(query,category,order,page).map_err(str::to_owned)?;
+pub fn search(query: &str, category: Category, order: Order, page: u32, resolution: Option<Resolution>, ratio: Option<Ratio>) -> Result<Vec<Wallpaper>, String> {
+    let url=search_url(query,category,order,page,resolution,ratio).map_err(str::to_owned)?;
     let response=crate::http::get_no_redirect(&url,&[])?;
     if response.status == 429 {return Err("Wallhaven rate limit; try again later".into());}
     if !response.ok() {return Err(format!("Wallhaven returned HTTP {}",response.status));}
@@ -159,10 +192,25 @@ mod tests {
     }
     #[test] fn bounded_response_and_fixed_filter() {
         assert_eq!(parse_response(&json!({"data":vec![entry(); 30]})).unwrap().len(),24);
-        let url=search_url("cats&purity=111",Category::General,Order::Random,1).unwrap();
+        let url=search_url("cats&purity=111",Category::General,Order::Random,1,None,None).unwrap();
         assert!(url.contains("purity=100&categories=100"));
         assert!(url.contains("cats%26purity%3D111"));
-        assert!(search_url("x\nheader",Category::All,Order::Recent,1).is_err());
-        assert!(search_url("",Category::All,Order::Recent,0).is_err());
+        assert!(search_url("x\nheader",Category::All,Order::Recent,1,None,None).is_err());
+        assert!(search_url("",Category::All,Order::Recent,0,None,None).is_err());
+        let url=search_url("",Category::All,Order::Views,1,Some(Resolution::R1920x1080),Some(Ratio::R16x9)).unwrap();
+        assert!(url.contains("sorting=views")&&url.contains("resolutions=1920x1080")&&url.contains("ratios=16x9"));
+    }
+    #[test] fn optional_metadata_degrades_without_dropping() {
+        let w=parse_entry(&entry()).unwrap();
+        assert_eq!((w.views,w.favorites,w.file_size,w.uploader.len(),w.tags.len()),(0,0,0,0,0));
+        let mut rich=entry();
+        rich["views"]=json!(12400); rich["favorites"]=json!(31);
+        rich["file_size"]=json!(5347737);
+        rich["uploader"]=json!({"username":"LandscapeLover"});
+        rich["tags"]=json!([{"name":"Mountain"},{"name":"Sunset"},{"name":"bad\ntag"}]);
+        let w=parse_entry(&rich).unwrap();
+        assert_eq!(w.views,12400);
+        assert_eq!(w.uploader,"LandscapeLover");
+        assert_eq!(w.tags,vec!["Mountain","Sunset","badtag"]);
     }
 }
