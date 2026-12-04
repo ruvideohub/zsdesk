@@ -20,6 +20,7 @@ pub enum Hit {
 pub struct Status {
     pub network: &'static str,
     pub volume: &'static str,
+    pub language: String,
     pub time: String,
     pub date: String,
 }
@@ -32,6 +33,7 @@ pub struct MiniTray {
     cells: Vec<(RECT, Hit)>,
     highlights: Vec<(Hit, ShapeVisual)>,
     status_group: Option<ContainerVisual>,
+    language_group: Option<ContainerVisual>,
     clock_group: Option<ContainerVisual>,
     status: Option<Status>,
     scale: f32,
@@ -49,6 +51,7 @@ impl MiniTray {
             cells: Vec::new(),
             highlights: Vec::new(),
             status_group: None,
+            language_group: None,
             clock_group: None,
             status: None,
             scale: 1.0,
@@ -173,13 +176,15 @@ impl MiniTray {
         self.waiting = false;
         self.ready = true;
     }
-    /// Refresh only the two status visuals, without recreating the window,
+    /// Refresh only the status visuals, without recreating the window,
     /// disturbing pointer capture, or dismissing tray tooltips.
     pub fn update_status(&mut self, c: &Compositor, gfx: &Gfx, status: Status) -> Result<()> {
         if self.status.as_ref() == Some(&status) {
             return Ok(());
         }
-        let (Some(group), Some(clock)) = (&self.status_group, &self.clock_group) else {
+        let (Some(group), Some(language), Some(clock)) =
+            (&self.status_group, &self.language_group, &self.clock_group)
+        else {
             return Ok(());
         };
         let s = self.scale;
@@ -205,6 +210,25 @@ impl MiniTray {
             ))?;
             group.Children()?.InsertAtTop(&v)?;
         }
+        language.Children()?.RemoveAll()?;
+        let (v, w, lh) = ui::text(
+            c,
+            gfx,
+            &status.language,
+            &TextStyle {
+                px: 11.0 * s,
+                weight: 600,
+                color: ui::theme::text(),
+                max_w: Some(layout::LANGUAGE * s - 4.0 * s),
+                ..Default::default()
+            },
+        )?;
+        v.SetOffset(ui::v3(
+            (layout::LANGUAGE * s - w) / 2.0,
+            (h - lh) / 2.0,
+            0.0,
+        ))?;
+        language.Children()?.InsertAtTop(&v)?;
         clock.Children()?.RemoveAll()?;
         let (v, w, th) = ui::text(
             c,
@@ -323,6 +347,12 @@ impl MiniTray {
             }
             x += slot;
         }
+        // The language is a read-only label, separate from the quick settings button.
+        let language = c.CreateContainerVisual()?;
+        language.SetSize(ui::v2(layout::LANGUAGE * s, h))?;
+        language.SetOffset(ui::v3(x, 0.0, 0.0))?;
+        root.Children()?.InsertAtTop(&language)?;
+        x += layout::LANGUAGE * s;
         let cw = layout::CONTROL * s;
         self.cells.push((rect(x, 0.0, cw, h), Hit::Control));
         let (bg, _, _) = ui::rounded(c, cw, h - 4.0 * s, 7.0 * s, ui::theme::fill_2())?;
@@ -347,6 +377,7 @@ impl MiniTray {
         clock.SetOffset(ui::v3(x, 0.0, 0.0))?;
         root.Children()?.InsertAtTop(&clock)?;
         self.status_group = Some(group);
+        self.language_group = Some(language);
         self.clock_group = Some(clock);
         self.status = None;
         self.scale = s;
@@ -362,5 +393,46 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> RECT {
         top: y.floor() as i32,
         right: (x + width).ceil() as i32,
         bottom: (y + height).ceil() as i32,
+    }
+}
+
+/// ISO language of the foreground thread's current input locale, if Windows can
+/// identify it. Transient IME LANGIDs are intentionally not treated as locales.
+pub fn foreground_language() -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Globalization::{
+        GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SISO639LANGNAME2,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.0.is_null() {
+            return None;
+        }
+        let thread = GetWindowThreadProcessId(window, None);
+        if thread == 0 {
+            return None;
+        }
+        let hkl = GetKeyboardLayout(thread);
+        let langid = (hkl.0 as usize & 0xffff) as u32;
+        if !layout::usable_language_id(langid) {
+            return None;
+        }
+        let mut locale = [0u16; 85];
+        if LCIDToLocaleName(langid, Some(&mut locale), 0) <= 1 {
+            return None;
+        }
+        let mut code = [0u16; 16];
+        let n = GetLocaleInfoEx(
+            PCWSTR(locale.as_ptr()),
+            LOCALE_SISO639LANGNAME2,
+            Some(&mut code),
+        );
+        if n <= 1 {
+            return None;
+        }
+        let value = String::from_utf16(&code[..(n as usize - 1)]).ok()?;
+        layout::language_label(&value)
     }
 }

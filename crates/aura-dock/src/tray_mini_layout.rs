@@ -2,6 +2,7 @@
 pub const MAX_ICONS: usize = 7;
 pub const SLOT: f32 = 26.0;
 pub const CONTROL: f32 = 52.0;
+pub const LANGUAGE: f32 = 38.0;
 pub const CLOCK: f32 = 82.0;
 pub const PAD: f32 = 5.0;
 pub const HEIGHT: f32 = 36.0;
@@ -9,14 +10,26 @@ pub const HEIGHT: f32 = 36.0;
 pub fn icon_capacity(monitor_width: i32, scale: f32) -> usize {
     let logical = (monitor_width.max(1) as f32 / scale.max(0.25)) - 16.0;
     // Reserve the control button, chevron, padding, and a margin for rounding.
-    (((logical - CONTROL - CLOCK - SLOT - 2.0 * PAD - 2.0) / SLOT)
+    (((logical - CONTROL - LANGUAGE - CLOCK - SLOT - 2.0 * PAD - 2.0) / SLOT)
         .floor()
         .max(0.0) as usize)
         .min(MAX_ICONS)
 }
 pub fn width(count: usize, overflow: bool, scale: f32) -> i32 {
-    ((2.0 * PAD + CONTROL + CLOCK + (count + usize::from(overflow)) as f32 * SLOT) * scale).ceil()
-        as i32
+    ((2.0 * PAD + CONTROL + LANGUAGE + CLOCK + (count + usize::from(overflow)) as f32 * SLOT)
+        * scale)
+        .ceil() as i32
+}
+
+/// Some input methods use temporary identifiers that cannot safely be mapped to a language.
+pub fn usable_language_id(id: u32) -> bool {
+    !matches!(id, 0 | 0x2000 | 0x2400)
+}
+
+/// A compact unambiguous ISO 639-2 language code for the fixed-width strip.
+pub fn language_label(code: &str) -> Option<String> {
+    let label = code.to_ascii_uppercase();
+    (label.len() == 3 && label.bytes().all(|b| b.is_ascii_uppercase())).then_some(label)
 }
 
 /// Time displayed in the always-visible system strip. Preferences are shared
@@ -50,6 +63,19 @@ pub fn clock(hour: u16, minute: u16, second: u16, hour12: bool, seconds: bool) -
 mod tests {
     use super::*;
     #[test]
+    fn language_labels_never_guess_unknown_or_transient_ids() {
+        assert!(usable_language_id(0x0409));
+        assert!(usable_language_id(0x0419));
+        assert!(!usable_language_id(0));
+        assert!(!usable_language_id(0x2000));
+        assert!(!usable_language_id(0x2400));
+        assert_eq!(language_label("eng").as_deref(), Some("ENG"));
+        assert_eq!(language_label("rus").as_deref(), Some("RUS"));
+        assert_eq!(language_label(""), None);
+        assert_eq!(language_label("en-US"), None);
+        assert_eq!(language_label("рyс"), None);
+    }
+    #[test]
     fn clock_obeys_existing_preferences() {
         assert_eq!(clock(0, 5, 9, false, false), "00:05");
         assert_eq!(clock(0, 5, 9, true, false), "12:05 AM");
@@ -62,7 +88,7 @@ mod tests {
             for w in [200, 320, 800, 1920] {
                 let count = icon_capacity(w, scale);
                 assert!(count <= MAX_ICONS);
-                if w as f32 >= (CONTROL + CLOCK + SLOT + 2.0 * PAD + 16.0) * scale {
+                if w as f32 >= (CONTROL + LANGUAGE + CLOCK + SLOT + 2.0 * PAD + 16.0) * scale {
                     assert!(width(count, true, scale) <= w - (16.0 * scale) as i32);
                 }
             }

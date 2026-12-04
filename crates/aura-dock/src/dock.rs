@@ -3878,7 +3878,8 @@ impl Dock {
             (Some(false), Some(_)) => "\u{E767}",
             _ => "?",
         };
-        crate::tray_mini::Status { network, volume, time, date }
+        let language = crate::tray_mini::foreground_language().unwrap_or_else(|| "?".into());
+        crate::tray_mini::Status { network, volume, language, time, date }
     }
 
     fn mini_status_tick(&mut self) {
