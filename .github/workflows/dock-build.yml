@@ -41,7 +41,8 @@ jobs:
           repository: qiu7824/zsui
           ref: ${{ steps.dependency.outputs.revision }}
           path: zsui
-      - uses: dtolnay/rust-toolchain@1.99.0
+      # gpui (aura-gallery) needs std DropGuard, stable since Rust 1.100.
+      - uses: dtolnay/rust-toolchain@1.100.1
       # Two cheap checks that no compiler can make: every shipped program carries an icon and
       # a version block, and every string the interface shows has a translation. Both kinds of
       # defect shipped green before — a program with no icon in the Start menu, a Chinese row in the
